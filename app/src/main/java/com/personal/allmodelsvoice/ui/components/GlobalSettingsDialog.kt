@@ -66,6 +66,7 @@ fun GlobalSettingsDialog(
     activeChatModelId: String,
     activeChatSystemPrompt: String,
     activeTtsEngine: String,
+    backgroundSessionActive: Boolean,
     credits: CreditsData?,
     isCheckingCredits: Boolean,
     creditsError: String?,
@@ -73,6 +74,8 @@ fun GlobalSettingsDialog(
     onOpenBilling: () -> Unit,
     onOpenModelSelector: () -> Unit,
     onOpenVoicePicker: () -> Unit,
+    onToggleBackgroundHandsFree: (Boolean) -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onRefreshCredits: () -> Unit,
     onOpenSystemTtsSettings: () -> Unit,
     onDismiss: () -> Unit,
@@ -239,6 +242,24 @@ fun GlobalSettingsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                SettingSwitchRow(
+                    title = "Background Hands-Free Mode",
+                    subtitle = if (backgroundSessionActive) {
+                        "Active — voice stays live while other apps are open (see notification)"
+                    } else {
+                        "Run a microphone foreground service with notification controls"
+                    },
+                    checked = backgroundSessionActive || settings.backgroundHandsFreeEnabled,
+                    onCheckedChange = { enabled -> onToggleBackgroundHandsFree(enabled) }
+                )
+
+                OutlinedButton(
+                    onClick = onOpenBatterySettings,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("App Battery Settings (Set Unrestricted)")
+                }
 
                 SettingSwitchRow(
                     title = "Prefer offline speech recognition",

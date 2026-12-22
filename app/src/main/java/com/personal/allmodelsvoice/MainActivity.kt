@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +22,8 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: VoiceChatViewModel by viewModels()
 
+    private var pendingStartListeningAfterBgEnable = false
+
     private val requestMicPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -34,6 +38,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val requestBackgroundPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+
+        if (micGranted) {
+            viewModel.startBackgroundSession(
+                startListeningImmediately = pendingStartListeningAfterBgEnable
+            )
+        } else {
+            viewModel.setBackgroundHandsFreePreference(false)
+            Toast.makeText(
+                this,
+                "Microphone permission is required for Background Hands-Free mode.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        pendingStartListeningAfterBgEnable = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -43,7 +71,9 @@ class MainActivity : ComponentActivity() {
                 VoiceChatScreen(
                     viewModel = viewModel,
                     onRequestMicAndToggle = { ensureMicPermissionThenToggle() },
+                    onToggleBackgroundHandsFree = { enable -> handleBackgroundHandsFreeToggle(enable) },
                     onOpenSystemTtsSettings = { openAndroidTtsSettings() },
+                    onOpenBatterySettings = { openBatterySettings() },
                     onOpenUrl = { url -> openExternalUrl(url) }
                 )
             }
@@ -51,15 +81,42 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ensureMicPermissionThenToggle() {
-        val hasPermission = ContextCompat.checkSelfPermission(
+        val hasMic = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (hasPermission) {
+        if (hasMic) {
             viewModel.onMicButtonTapped()
         } else {
             requestMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun handleBackgroundHandsFreeToggle(enable: Boolean) {
+        if (!enable) {
+            viewModel.stopBackgroundSession()
+            return
+        }
+
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        if (needed.isEmpty()) {
+            viewModel.startBackgroundSession(startListeningImmediately = false)
+        } else {
+            pendingStartListeningAfterBgEnable = false
+            requestBackgroundPermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -73,6 +130,24 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(
                 this,
                 "Open Android Settings > Accessibility > Text-to-speech output.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun openBatterySettings() {
+        val appDetailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            startActivity(appDetailsIntent)
+        }.onFailure {
+            Toast.makeText(
+                this,
+                "Open Android Settings > Apps > Unscripted > Battery > Unrestricted.",
                 Toast.LENGTH_LONG
             ).show()
         }

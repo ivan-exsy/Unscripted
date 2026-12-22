@@ -6,6 +6,7 @@ A personal, \$0-infrastructure Android voice chat app built for **AllModels** (`
 - **\$0 non-LLM cost:** No backend server, no cloud STT/TTS bills, no Play Store fee. Calls AllModels directly from your phone using on-device Android STT and TTS.
 - **Fast ZDR Route by default:** Routes to `hopper -> lyber -> nodecode` with `"zdr": true`, automatic failover, and `"reasoning_effort": "none"` for ~0.7–1.0s time-to-first-token.
 - **Sentence-chunked streaming TTS:** Speaks the first sentence as soon as it streams in, supports instant barge-in (tap the mic to interrupt), and offers a toggleable hands-free continuous loop.
+- **Background Hands-Free Mode:** Runs a `microphone` foreground service (`VoiceSessionService`) with transient audio focus ducking and live notification controls (**Listen/Pause**, **Stop**, **End**) so you can keep talking while Google Maps or another app is on screen. Enable via the **BG** chip under the mic orb or **Settings → Background Hands-Free Mode** (and set **Settings → App Battery Settings → Unrestricted** for best reliability).
 - **Clean Mobile UI:**
   - Full scrollable chat history on the main screen.
   - Auto-shrinking bottom-left **Menu** button that expands upward to **`+ New`** (largest), **`Threads`** (browse/continue/delete), and **`Settings`**, and auto-shrinks after 4s of inactivity or when talking.

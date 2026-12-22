@@ -25,6 +25,7 @@ data class GlobalSettings(
     val ttsVoiceName: String = "",
     val ttsPitch: Float = AllModelsDefaults.DEFAULT_SPEECH_PITCH,
     val defaultHandsFreeLoop: Boolean = true,
+    val backgroundHandsFreeEnabled: Boolean = false,
     val sttLanguageTag: String = "",
     val preferOfflineStt: Boolean = false
 ) {
@@ -81,6 +82,7 @@ class GlobalSettingsStore(context: Context) {
             .putString(KEY_TTS_VOICE_NAME, updated.ttsVoiceName.trim())
             .putFloat(KEY_TTS_PITCH, updated.ttsPitch)
             .putBoolean(KEY_DEFAULT_HANDS_FREE, updated.defaultHandsFreeLoop)
+            .putBoolean(KEY_BG_HANDS_FREE, updated.backgroundHandsFreeEnabled)
             .putString(KEY_STT_LANGUAGE, updated.sttLanguageTag.trim())
             .putBoolean(KEY_PREFER_OFFLINE_STT, updated.preferOfflineStt)
             .apply()
@@ -117,6 +119,7 @@ class GlobalSettingsStore(context: Context) {
         ttsVoiceName = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
         ttsPitch = prefs.getFloat(KEY_TTS_PITCH, AllModelsDefaults.DEFAULT_SPEECH_PITCH),
         defaultHandsFreeLoop = prefs.getBoolean(KEY_DEFAULT_HANDS_FREE, true),
+        backgroundHandsFreeEnabled = prefs.getBoolean(KEY_BG_HANDS_FREE, false),
         sttLanguageTag = prefs.getString(KEY_STT_LANGUAGE, "").orEmpty(),
         preferOfflineStt = prefs.getBoolean(KEY_PREFER_OFFLINE_STT, false)
     )
@@ -154,6 +157,7 @@ class GlobalSettingsStore(context: Context) {
         private const val KEY_TTS_VOICE_NAME = "tts_voice_name"
         private const val KEY_TTS_PITCH = "tts_pitch"
         private const val KEY_DEFAULT_HANDS_FREE = "default_hands_free"
+        private const val KEY_BG_HANDS_FREE = "bg_hands_free_enabled"
         private const val KEY_STT_LANGUAGE = "stt_language"
         private const val KEY_PREFER_OFFLINE_STT = "prefer_offline_stt"
     }

@@ -5,6 +5,7 @@ import com.personal.allmodelsvoice.data.AppDatabase
 import com.personal.allmodelsvoice.data.ChatRepository
 import com.personal.allmodelsvoice.data.GlobalSettingsStore
 import com.personal.allmodelsvoice.network.AllModelsClient
+import com.personal.allmodelsvoice.voice.VoiceSessionController
 
 class VoiceChatApp : Application() {
     lateinit var settingsStore: GlobalSettingsStore
@@ -15,6 +16,8 @@ class VoiceChatApp : Application() {
         private set
     lateinit var apiClient: AllModelsClient
         private set
+    lateinit var voiceController: VoiceSessionController
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -22,5 +25,11 @@ class VoiceChatApp : Application() {
         database = AppDatabase.getInstance(this)
         chatRepository = ChatRepository(database.chatDao(), settingsStore)
         apiClient = AllModelsClient()
+        voiceController = VoiceSessionController(
+            context = this,
+            repository = chatRepository,
+            settingsStore = settingsStore,
+            apiClient = apiClient
+        )
     }
 }

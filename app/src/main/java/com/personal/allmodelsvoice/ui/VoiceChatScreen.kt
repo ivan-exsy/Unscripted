@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HeadsetMic
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
@@ -89,7 +90,9 @@ private const val MENU_AUTO_SHRINK_MS = 4_000L
 fun VoiceChatScreen(
     viewModel: VoiceChatViewModel,
     onRequestMicAndToggle: () -> Unit,
+    onToggleBackgroundHandsFree: (Boolean) -> Unit,
     onOpenSystemTtsSettings: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
     val globalSettings by viewModel.globalSettings.collectAsStateWithLifecycle()
@@ -147,7 +150,7 @@ fun VoiceChatScreen(
                         }
                     ) {
                         Text(
-                            text = activeSession?.title ?: "AllModels Voice",
+                            text = activeSession?.title ?: "Unscripted",
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -174,6 +177,7 @@ fun VoiceChatScreen(
                 partialTranscript = uiState.partialTranscript,
                 menuExpanded = menuExpanded,
                 handsFreeEnabled = activeSession?.handsFreeLoop ?: true,
+                backgroundActive = uiState.backgroundSessionActive,
                 showKeyboardInput = showKeyboardInput,
                 draftText = draftText,
                 onDraftTextChange = { draftText = it },
@@ -190,6 +194,10 @@ fun VoiceChatScreen(
                 onToggleHandsFree = {
                     menuExpanded = false
                     viewModel.toggleHandsFreeForActiveChat()
+                },
+                onToggleBackground = {
+                    menuExpanded = false
+                    onToggleBackgroundHandsFree(!uiState.backgroundSessionActive)
                 },
                 onMicTapped = {
                     menuExpanded = false
@@ -215,6 +223,12 @@ fun VoiceChatScreen(
                         menuExpanded = false
                         showGlobalSettings = true
                     })
+                }
+
+                if (uiState.backgroundSessionActive) {
+                    BackgroundSessionBanner(
+                        onEndSession = { onToggleBackgroundHandsFree(false) }
+                    )
                 }
 
                 uiState.errorMessage?.let { error ->
@@ -420,6 +434,7 @@ fun VoiceChatScreen(
             activeChatModelId = activeSession?.model ?: globalSettings.defaultModel,
             activeChatSystemPrompt = activeSession?.systemPrompt ?: globalSettings.defaultSystemPrompt,
             activeTtsEngine = uiState.activeTtsEngine,
+            backgroundSessionActive = uiState.backgroundSessionActive,
             credits = uiState.credits,
             isCheckingCredits = uiState.isCheckingCredits,
             creditsError = uiState.creditsError,
@@ -438,6 +453,8 @@ fun VoiceChatScreen(
                 viewModel.refreshVoices()
                 showVoicePicker = true
             },
+            onToggleBackgroundHandsFree = { enabled -> onToggleBackgroundHandsFree(enabled) },
+            onOpenBatterySettings = onOpenBatterySettings,
             onRefreshCredits = { viewModel.refreshCredits() },
             onOpenSystemTtsSettings = onOpenSystemTtsSettings,
             onDismiss = { showGlobalSettings = false },
@@ -494,6 +511,50 @@ private fun ApiKeyMissingBanner(onOpenSettings: () -> Unit) {
             )
             FilledTonalButton(onClick = onOpenSettings) {
                 Text("Set Key")
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackgroundSessionBanner(onEndSession: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.HeadsetMic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Background hands-free active • safe to switch apps",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onEndSession, modifier = Modifier.size(26.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "End background session",
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
     }
@@ -651,6 +712,7 @@ private fun VoiceBottomDock(
     partialTranscript: String,
     menuExpanded: Boolean,
     handsFreeEnabled: Boolean,
+    backgroundActive: Boolean,
     showKeyboardInput: Boolean,
     draftText: String,
     onDraftTextChange: (String) -> Unit,
@@ -658,6 +720,7 @@ private fun VoiceBottomDock(
     onToggleKeyboard: () -> Unit,
     onSendText: () -> Unit,
     onToggleHandsFree: () -> Unit,
+    onToggleBackground: () -> Unit,
     onMicTapped: () -> Unit,
     onStopTapped: () -> Unit
 ) {
@@ -748,7 +811,7 @@ private fun VoiceBottomDock(
                     )
                 }
 
-                // Bottom-center: Status + Reactive Voice Orb + Hands-Free toggle
+                // Bottom-center: Status + Reactive Voice Orb + Hands-Free / BG pills
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.align(Alignment.Center)
@@ -820,24 +883,48 @@ private fun VoiceBottomDock(
                         }
                     }
 
-                    FilterChip(
-                        selected = handsFreeEnabled,
-                        onClick = onToggleHandsFree,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Autorenew,
-                                contentDescription = null,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = if (handsFreeEnabled) "Hands-Free" else "Manual",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        modifier = Modifier.height(28.dp)
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = handsFreeEnabled,
+                            onClick = onToggleHandsFree,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Autorenew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (handsFreeEnabled) "Hands-Free" else "Manual",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.height(28.dp)
+                        )
+
+                        FilterChip(
+                            selected = backgroundActive,
+                            onClick = onToggleBackground,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.HeadsetMic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (backgroundActive) "BG On" else "BG",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.height(28.dp)
+                        )
+                    }
                 }
 
                 // Bottom-right corner: Stop (when active) or Type toggle
