@@ -1,0 +1,160 @@
+package com.personal.allmodelsvoice.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.personal.allmodelsvoice.network.AllModelsDefaults
+import com.personal.allmodelsvoice.network.RoutingPreset
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class GlobalSettings(
+    val apiKey: String = "",
+    val defaultSystemPrompt: String = AllModelsDefaults.DEFAULT_SYSTEM_PROMPT,
+    val defaultModel: String = AllModelsDefaults.DEFAULT_MODEL,
+    val defaultRoutingPreset: RoutingPreset = RoutingPreset.FAST_ZDR,
+    val defaultCustomProviderOrder: String = AllModelsDefaults.DEFAULT_PROVIDER_ORDER,
+    val defaultZdrOnly: Boolean = true,
+    val defaultAllowFallbacks: Boolean = true,
+    val defaultReasoningEffort: String = AllModelsDefaults.DEFAULT_REASONING_EFFORT,
+    val defaultTemperature: Float = AllModelsDefaults.DEFAULT_TEMPERATURE,
+    val defaultMaxContextMessages: Int = AllModelsDefaults.DEFAULT_MAX_CONTEXT_MESSAGES,
+    val defaultSpeechRate: Float = AllModelsDefaults.DEFAULT_SPEECH_RATE,
+    val ttsVoiceName: String = "",
+    val ttsPitch: Float = AllModelsDefaults.DEFAULT_SPEECH_PITCH,
+    val defaultHandsFreeLoop: Boolean = true,
+    val sttLanguageTag: String = "",
+    val preferOfflineStt: Boolean = false
+) {
+    fun toNewChatSession(title: String = "New Chat"): ChatSessionEntity {
+        val now = System.currentTimeMillis()
+        return ChatSessionEntity(
+            title = title,
+            systemPrompt = defaultSystemPrompt,
+            model = defaultModel,
+            routingPreset = defaultRoutingPreset.name,
+            customProviderOrder = defaultCustomProviderOrder,
+            zdrOnly = defaultZdrOnly,
+            allowFallbacks = defaultAllowFallbacks,
+            reasoningEffort = defaultReasoningEffort,
+            temperature = defaultTemperature,
+            maxContextMessages = defaultMaxContextMessages,
+            speechRate = defaultSpeechRate,
+            handsFreeLoop = defaultHandsFreeLoop,
+            createdAt = now,
+            updatedAt = now
+        )
+    }
+}
+
+class GlobalSettingsStore(context: Context) {
+    private val appContext = context.applicationContext
+
+    private val securePrefs: SharedPreferences = createSecurePrefs(appContext)
+    private val prefs: SharedPreferences =
+        appContext.getSharedPreferences("allmodels_voice_settings", Context.MODE_PRIVATE)
+
+    private val _settings = MutableStateFlow(loadSettings())
+    val settings: StateFlow<GlobalSettings> = _settings.asStateFlow()
+
+    fun getLastActiveChatId(): Long = prefs.getLong(KEY_LAST_CHAT_ID, -1L)
+
+    fun setLastActiveChatId(chatId: Long) {
+        prefs.edit().putLong(KEY_LAST_CHAT_ID, chatId).apply()
+    }
+
+    fun updateSettings(updated: GlobalSettings) {
+        securePrefs.edit().putString(KEY_API_KEY, updated.apiKey.trim()).apply()
+        prefs.edit()
+            .putString(KEY_DEFAULT_SYSTEM_PROMPT, updated.defaultSystemPrompt)
+            .putString(KEY_DEFAULT_MODEL, updated.defaultModel.trim().ifEmpty { AllModelsDefaults.DEFAULT_MODEL })
+            .putString(KEY_DEFAULT_ROUTING_PRESET, updated.defaultRoutingPreset.name)
+            .putString(KEY_DEFAULT_CUSTOM_PROVIDER_ORDER, updated.defaultCustomProviderOrder)
+            .putBoolean(KEY_DEFAULT_ZDR_ONLY, updated.defaultZdrOnly)
+            .putBoolean(KEY_DEFAULT_ALLOW_FALLBACKS, updated.defaultAllowFallbacks)
+            .putString(KEY_DEFAULT_REASONING_EFFORT, updated.defaultReasoningEffort)
+            .putFloat(KEY_DEFAULT_TEMPERATURE, updated.defaultTemperature)
+            .putInt(KEY_DEFAULT_MAX_CONTEXT, updated.defaultMaxContextMessages)
+            .putFloat(KEY_DEFAULT_SPEECH_RATE, updated.defaultSpeechRate)
+            .putString(KEY_TTS_VOICE_NAME, updated.ttsVoiceName.trim())
+            .putFloat(KEY_TTS_PITCH, updated.ttsPitch)
+            .putBoolean(KEY_DEFAULT_HANDS_FREE, updated.defaultHandsFreeLoop)
+            .putString(KEY_STT_LANGUAGE, updated.sttLanguageTag.trim())
+            .putBoolean(KEY_PREFER_OFFLINE_STT, updated.preferOfflineStt)
+            .apply()
+
+        _settings.value = loadSettings()
+    }
+
+    private fun loadSettings(): GlobalSettings = GlobalSettings(
+        apiKey = securePrefs.getString(KEY_API_KEY, "").orEmpty(),
+        defaultSystemPrompt = prefs.getString(
+            KEY_DEFAULT_SYSTEM_PROMPT,
+            AllModelsDefaults.DEFAULT_SYSTEM_PROMPT
+        ) ?: AllModelsDefaults.DEFAULT_SYSTEM_PROMPT,
+        defaultModel = prefs.getString(
+            KEY_DEFAULT_MODEL,
+            AllModelsDefaults.DEFAULT_MODEL
+        ) ?: AllModelsDefaults.DEFAULT_MODEL,
+        defaultRoutingPreset = RoutingPreset.fromName(
+            prefs.getString(KEY_DEFAULT_ROUTING_PRESET, RoutingPreset.FAST_ZDR.name)
+        ),
+        defaultCustomProviderOrder = prefs.getString(
+            KEY_DEFAULT_CUSTOM_PROVIDER_ORDER,
+            AllModelsDefaults.DEFAULT_PROVIDER_ORDER
+        ) ?: AllModelsDefaults.DEFAULT_PROVIDER_ORDER,
+        defaultZdrOnly = prefs.getBoolean(KEY_DEFAULT_ZDR_ONLY, true),
+        defaultAllowFallbacks = prefs.getBoolean(KEY_DEFAULT_ALLOW_FALLBACKS, true),
+        defaultReasoningEffort = prefs.getString(
+            KEY_DEFAULT_REASONING_EFFORT,
+            AllModelsDefaults.DEFAULT_REASONING_EFFORT
+        ) ?: AllModelsDefaults.DEFAULT_REASONING_EFFORT,
+        defaultTemperature = prefs.getFloat(KEY_DEFAULT_TEMPERATURE, AllModelsDefaults.DEFAULT_TEMPERATURE),
+        defaultMaxContextMessages = prefs.getInt(KEY_DEFAULT_MAX_CONTEXT, AllModelsDefaults.DEFAULT_MAX_CONTEXT_MESSAGES),
+        defaultSpeechRate = prefs.getFloat(KEY_DEFAULT_SPEECH_RATE, AllModelsDefaults.DEFAULT_SPEECH_RATE),
+        ttsVoiceName = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
+        ttsPitch = prefs.getFloat(KEY_TTS_PITCH, AllModelsDefaults.DEFAULT_SPEECH_PITCH),
+        defaultHandsFreeLoop = prefs.getBoolean(KEY_DEFAULT_HANDS_FREE, true),
+        sttLanguageTag = prefs.getString(KEY_STT_LANGUAGE, "").orEmpty(),
+        preferOfflineStt = prefs.getBoolean(KEY_PREFER_OFFLINE_STT, false)
+    )
+
+    private fun createSecurePrefs(context: Context): SharedPreferences {
+        return runCatching {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                "allmodels_voice_secrets",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }.getOrElse {
+            context.getSharedPreferences("allmodels_voice_secrets_fallback", Context.MODE_PRIVATE)
+        }
+    }
+
+    companion object {
+        private const val KEY_API_KEY = "api_key"
+        private const val KEY_LAST_CHAT_ID = "last_chat_id"
+        private const val KEY_DEFAULT_SYSTEM_PROMPT = "default_system_prompt"
+        private const val KEY_DEFAULT_MODEL = "default_model"
+        private const val KEY_DEFAULT_ROUTING_PRESET = "default_routing_preset"
+        private const val KEY_DEFAULT_CUSTOM_PROVIDER_ORDER = "default_custom_provider_order"
+        private const val KEY_DEFAULT_ZDR_ONLY = "default_zdr_only"
+        private const val KEY_DEFAULT_ALLOW_FALLBACKS = "default_allow_fallbacks"
+        private const val KEY_DEFAULT_REASONING_EFFORT = "default_reasoning_effort"
+        private const val KEY_DEFAULT_TEMPERATURE = "default_temperature"
+        private const val KEY_DEFAULT_MAX_CONTEXT = "default_max_context"
+        private const val KEY_DEFAULT_SPEECH_RATE = "default_speech_rate"
+        private const val KEY_TTS_VOICE_NAME = "tts_voice_name"
+        private const val KEY_TTS_PITCH = "tts_pitch"
+        private const val KEY_DEFAULT_HANDS_FREE = "default_hands_free"
+        private const val KEY_STT_LANGUAGE = "stt_language"
+        private const val KEY_PREFER_OFFLINE_STT = "prefer_offline_stt"
+    }
+}
