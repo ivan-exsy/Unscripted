@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.personal.allmodelsvoice.network.AllModelsClient
 import com.personal.allmodelsvoice.network.AllModelsDefaults
 import com.personal.allmodelsvoice.network.RoutingPreset
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class GlobalSettings(
     val apiKey: String = "",
+    val isSecureStorageAvailable: Boolean = true,
     val defaultSystemPrompt: String = AllModelsDefaults.DEFAULT_SYSTEM_PROMPT,
     val defaultModel: String = AllModelsDefaults.DEFAULT_MODEL,
     val defaultRoutingPreset: RoutingPreset = RoutingPreset.FAST_ZDR,
@@ -53,9 +55,15 @@ data class GlobalSettings(
 class GlobalSettingsStore(context: Context) {
     private val appContext = context.applicationContext
 
-    private val securePrefs: SharedPreferences = createSecurePrefs(appContext)
+    // Encrypted storage backed by Android Keystore; never falls back to plaintext disk storage.
+    private val securePrefs: SharedPreferences? = createEncryptedPrefsWithRecovery(appContext)
+    private var memoryOnlyApiKey: String = ""
+
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("allmodels_voice_settings", Context.MODE_PRIVATE)
+
+    val isSecureStorageAvailable: Boolean
+        get() = securePrefs != null
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<GlobalSettings> = _settings.asStateFlow()
@@ -66,8 +74,37 @@ class GlobalSettingsStore(context: Context) {
         prefs.edit().putLong(KEY_LAST_CHAT_ID, chatId).apply()
     }
 
+    fun saveApiKey(rawKey: String) {
+        val clean = AllModelsClient.sanitizeApiKey(rawKey)
+        if (securePrefs != null) {
+            securePrefs.edit().putString(KEY_API_KEY, clean).apply()
+            memoryOnlyApiKey = ""
+        } else {
+            // Never persist API key in plaintext; hold in memory for this session only.
+            memoryOnlyApiKey = clean
+        }
+        _settings.value = loadSettings()
+    }
+
+    fun clearApiKey() {
+        securePrefs?.edit()?.remove(KEY_API_KEY)?.apply()
+        memoryOnlyApiKey = ""
+        _settings.value = loadSettings()
+    }
+
     fun updateSettings(updated: GlobalSettings) {
-        securePrefs.edit().putString(KEY_API_KEY, updated.apiKey.trim()).apply()
+        val cleanKey = AllModelsClient.sanitizeApiKey(updated.apiKey)
+        if (securePrefs != null) {
+            if (cleanKey.isEmpty()) {
+                securePrefs.edit().remove(KEY_API_KEY).apply()
+            } else {
+                securePrefs.edit().putString(KEY_API_KEY, cleanKey).apply()
+            }
+            memoryOnlyApiKey = ""
+        } else {
+            memoryOnlyApiKey = cleanKey
+        }
+
         prefs.edit()
             .putString(KEY_DEFAULT_SYSTEM_PROMPT, updated.defaultSystemPrompt)
             .putString(KEY_DEFAULT_MODEL, updated.defaultModel.trim().ifEmpty { AllModelsDefaults.DEFAULT_MODEL })
@@ -90,58 +127,74 @@ class GlobalSettingsStore(context: Context) {
         _settings.value = loadSettings()
     }
 
-    private fun loadSettings(): GlobalSettings = GlobalSettings(
-        apiKey = securePrefs.getString(KEY_API_KEY, "").orEmpty(),
-        defaultSystemPrompt = prefs.getString(
-            KEY_DEFAULT_SYSTEM_PROMPT,
-            AllModelsDefaults.DEFAULT_SYSTEM_PROMPT
-        ) ?: AllModelsDefaults.DEFAULT_SYSTEM_PROMPT,
-        defaultModel = prefs.getString(
-            KEY_DEFAULT_MODEL,
-            AllModelsDefaults.DEFAULT_MODEL
-        ) ?: AllModelsDefaults.DEFAULT_MODEL,
-        defaultRoutingPreset = RoutingPreset.fromName(
-            prefs.getString(KEY_DEFAULT_ROUTING_PRESET, RoutingPreset.FAST_ZDR.name)
-        ),
-        defaultCustomProviderOrder = prefs.getString(
-            KEY_DEFAULT_CUSTOM_PROVIDER_ORDER,
-            AllModelsDefaults.DEFAULT_PROVIDER_ORDER
-        ) ?: AllModelsDefaults.DEFAULT_PROVIDER_ORDER,
-        defaultZdrOnly = prefs.getBoolean(KEY_DEFAULT_ZDR_ONLY, true),
-        defaultAllowFallbacks = prefs.getBoolean(KEY_DEFAULT_ALLOW_FALLBACKS, true),
-        defaultReasoningEffort = prefs.getString(
-            KEY_DEFAULT_REASONING_EFFORT,
-            AllModelsDefaults.DEFAULT_REASONING_EFFORT
-        ) ?: AllModelsDefaults.DEFAULT_REASONING_EFFORT,
-        defaultTemperature = prefs.getFloat(KEY_DEFAULT_TEMPERATURE, AllModelsDefaults.DEFAULT_TEMPERATURE),
-        defaultMaxContextMessages = prefs.getInt(KEY_DEFAULT_MAX_CONTEXT, AllModelsDefaults.DEFAULT_MAX_CONTEXT_MESSAGES),
-        defaultSpeechRate = prefs.getFloat(KEY_DEFAULT_SPEECH_RATE, AllModelsDefaults.DEFAULT_SPEECH_RATE),
-        ttsVoiceName = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
-        ttsPitch = prefs.getFloat(KEY_TTS_PITCH, AllModelsDefaults.DEFAULT_SPEECH_PITCH),
-        defaultHandsFreeLoop = prefs.getBoolean(KEY_DEFAULT_HANDS_FREE, true),
-        backgroundHandsFreeEnabled = prefs.getBoolean(KEY_BG_HANDS_FREE, false),
-        sttLanguageTag = prefs.getString(KEY_STT_LANGUAGE, "").orEmpty(),
-        preferOfflineStt = prefs.getBoolean(KEY_PREFER_OFFLINE_STT, false)
-    )
-
-    private fun createSecurePrefs(context: Context): SharedPreferences {
-        return runCatching {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                "allmodels_voice_secrets",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        }.getOrElse {
-            context.getSharedPreferences("allmodels_voice_secrets_fallback", Context.MODE_PRIVATE)
+    private fun loadSettings(): GlobalSettings {
+        val storedKey = if (securePrefs != null) {
+            securePrefs.getString(KEY_API_KEY, "").orEmpty()
+        } else {
+            memoryOnlyApiKey
         }
+
+        return GlobalSettings(
+            apiKey = storedKey,
+            isSecureStorageAvailable = isSecureStorageAvailable,
+            defaultSystemPrompt = prefs.getString(
+                KEY_DEFAULT_SYSTEM_PROMPT,
+                AllModelsDefaults.DEFAULT_SYSTEM_PROMPT
+            ) ?: AllModelsDefaults.DEFAULT_SYSTEM_PROMPT,
+            defaultModel = prefs.getString(
+                KEY_DEFAULT_MODEL,
+                AllModelsDefaults.DEFAULT_MODEL
+            ) ?: AllModelsDefaults.DEFAULT_MODEL,
+            defaultRoutingPreset = RoutingPreset.fromName(
+                prefs.getString(KEY_DEFAULT_ROUTING_PRESET, RoutingPreset.FAST_ZDR.name)
+            ),
+            defaultCustomProviderOrder = prefs.getString(
+                KEY_DEFAULT_CUSTOM_PROVIDER_ORDER,
+                AllModelsDefaults.DEFAULT_PROVIDER_ORDER
+            ) ?: AllModelsDefaults.DEFAULT_PROVIDER_ORDER,
+            defaultZdrOnly = prefs.getBoolean(KEY_DEFAULT_ZDR_ONLY, true),
+            defaultAllowFallbacks = prefs.getBoolean(KEY_DEFAULT_ALLOW_FALLBACKS, true),
+            defaultReasoningEffort = prefs.getString(
+                KEY_DEFAULT_REASONING_EFFORT,
+                AllModelsDefaults.DEFAULT_REASONING_EFFORT
+            ) ?: AllModelsDefaults.DEFAULT_REASONING_EFFORT,
+            defaultTemperature = prefs.getFloat(KEY_DEFAULT_TEMPERATURE, AllModelsDefaults.DEFAULT_TEMPERATURE),
+            defaultMaxContextMessages = prefs.getInt(KEY_DEFAULT_MAX_CONTEXT, AllModelsDefaults.DEFAULT_MAX_CONTEXT_MESSAGES),
+            defaultSpeechRate = prefs.getFloat(KEY_DEFAULT_SPEECH_RATE, AllModelsDefaults.DEFAULT_SPEECH_RATE),
+            ttsVoiceName = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty(),
+            ttsPitch = prefs.getFloat(KEY_TTS_PITCH, AllModelsDefaults.DEFAULT_SPEECH_PITCH),
+            defaultHandsFreeLoop = prefs.getBoolean(KEY_DEFAULT_HANDS_FREE, true),
+            backgroundHandsFreeEnabled = prefs.getBoolean(KEY_BG_HANDS_FREE, false),
+            sttLanguageTag = prefs.getString(KEY_STT_LANGUAGE, "").orEmpty(),
+            preferOfflineStt = prefs.getBoolean(KEY_PREFER_OFFLINE_STT, false)
+        )
+    }
+
+    private fun createEncryptedPrefsWithRecovery(context: Context): SharedPreferences? {
+        // Attempt 1: open existing encrypted prefs
+        val firstAttempt = runCatching { openEncryptedPrefs(context) }.getOrNull()
+        if (firstAttempt != null) return firstAttempt
+
+        // Attempt 2: wipe potentially corrupted keystore prefs file and recreate once
+        runCatching { context.deleteSharedPreferences(ENCRYPTED_PREFS_NAME) }
+        return runCatching { openEncryptedPrefs(context) }.getOrNull()
+    }
+
+    private fun openEncryptedPrefs(context: Context): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            context,
+            ENCRYPTED_PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
     }
 
     companion object {
+        private const val ENCRYPTED_PREFS_NAME = "allmodels_voice_secrets"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_LAST_CHAT_ID = "last_chat_id"
         private const val KEY_DEFAULT_SYSTEM_PROMPT = "default_system_prompt"

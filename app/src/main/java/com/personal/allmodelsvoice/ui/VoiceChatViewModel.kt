@@ -63,6 +63,9 @@ class VoiceChatViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteChat(chatId: Long) = controller.deleteChat(chatId)
     fun clearActiveChatHistory() = controller.clearActiveChatHistory()
     fun saveGlobalSettings(updated: GlobalSettings) = controller.saveGlobalSettings(updated)
+    suspend fun verifyAndSaveApiKey(rawKey: String) = controller.verifyAndSaveApiKey(rawKey)
+    suspend fun testModelRoute(rawKey: String) = controller.testModelRoute(rawKey)
+    fun clearApiKey() = controller.clearApiKey()
     fun refreshCredits() = controller.refreshCredits()
 
     fun startBackgroundSession(startListeningImmediately: Boolean = false) =

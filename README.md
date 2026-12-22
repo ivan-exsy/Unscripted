@@ -20,7 +20,10 @@ A personal, \$0-infrastructure Android voice chat app built for **AllModels** (`
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Then open the app, tap **Menu → Settings**, paste your AllModels API key, and tap **Save**.
+Then open **Unscripted**, tap **Set Key** (or **Menu → Settings → AllModels API Key**):
+1. Tap **Open AllModels Dashboard** (`https://dash.allmodels.io`) — new accounts include \$0.25 free credits. Create a dedicated key and attach an AllModels **Guardrail** spend cap (e.g. \$2/day or \$5/month).
+2. Tap **Paste & Clear** (pastes into the password-hardened field and clears Android's clipboard immediately; screenshots are blocked on this screen).
+3. Tap **Verify & Save Key** (runs a free `GET /oai/credits` check) and optionally **Test Route (1 token)** to confirm your Guardrail allows ZDR providers. Keys are encrypted via Android Keystore and only ever sent over HTTPS to `api.allmodels.io`.
 
 ## Optional \$0 Offline Neural Voice Upgrade (Sherpa-ONNX / Piper / Kokoro)
 

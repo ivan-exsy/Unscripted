@@ -5,6 +5,8 @@ import kotlinx.serialization.Serializable
 
 object AllModelsDefaults {
     const val BASE_URL = "https://api.allmodels.io/oai"
+    const val OFFICIAL_API_HOST = "api.allmodels.io"
+    const val DASHBOARD_URL = "https://dash.allmodels.io"
     const val BILLING_URL = "https://dash.allmodels.io/billing"
     const val DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-abliterated"
     const val DEFAULT_REASONING_EFFORT = "none"
@@ -77,9 +79,18 @@ data class ChatCompletionRequest(
     val messages: List<ApiMessage>,
     val stream: Boolean = true,
     val temperature: Double? = null,
+    @SerialName("max_tokens")
+    val maxTokens: Int? = null,
     @SerialName("reasoning_effort")
     val reasoningEffort: String? = null,
     val provider: ProviderPreference? = null
+)
+
+@Serializable
+data class ChatCompletionNonStreamResponse(
+    val id: String? = null,
+    val model: String? = null,
+    val provider: String? = null
 )
 
 @Serializable

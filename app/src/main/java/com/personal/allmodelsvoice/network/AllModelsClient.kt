@@ -9,6 +9,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,12 +32,22 @@ data class ChatRequestConfig(
 
 class AllModelsApiException(
     val statusCode: Int,
-    override val message: String
+    override val message: String,
+    val errorCode: String? = null
 ) : IOException(message)
+
+sealed class ApiKeyVerificationResult {
+    data class ValidWithBalance(val credits: CreditsData) : ApiKeyVerificationResult()
+    data class ValidZeroBalance(val credits: CreditsData) : ApiKeyVerificationResult()
+    data class InvalidKey(val message: String) : ApiKeyVerificationResult()
+    data class AccountRestricted(val message: String) : ApiKeyVerificationResult()
+    data class NetworkError(val message: String) : ApiKeyVerificationResult()
+}
 
 class AllModelsClient(
     private val baseUrl: String = AllModelsDefaults.BASE_URL,
-    private val okHttpClient: OkHttpClient = defaultOkHttpClient()
+    private val okHttpClient: OkHttpClient = defaultOkHttpClient(),
+    private val enforceOfficialHost: Boolean = true
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -46,7 +57,9 @@ class AllModelsClient(
 
     fun buildRequest(
         config: ChatRequestConfig,
-        history: List<ApiMessage>
+        history: List<ApiMessage>,
+        stream: Boolean = true,
+        maxTokens: Int? = null
     ): ChatCompletionRequest {
         val trimmedHistory = if (config.maxContextMessages > 0 && history.size > config.maxContextMessages) {
             history.takeLast(config.maxContextMessages)
@@ -90,8 +103,9 @@ class AllModelsClient(
         return ChatCompletionRequest(
             model = resolvedModel,
             messages = messages,
-            stream = true,
+            stream = stream,
             temperature = config.temperature.toDouble(),
+            maxTokens = maxTokens,
             reasoningEffort = config.reasoningEffort.trim().ifEmpty { null },
             provider = providerPreference
         )
@@ -102,16 +116,23 @@ class AllModelsClient(
         config: ChatRequestConfig,
         history: List<ApiMessage>
     ): Flow<StreamEvent> = callbackFlow {
-        if (apiKey.isBlank()) {
-            close(AllModelsApiException(401, "Missing AllModels API key. Add it in Global Settings."))
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isEmpty()) {
+            close(AllModelsApiException(401, "Missing AllModels API key. Set it up in Settings."))
             return@callbackFlow
         }
 
-        val payload = buildRequest(config, history)
+        val endpointUrl = "${baseUrl.trimEnd('/')}/chat/completions"
+        if (!isAuthorizedDestination(endpointUrl)) {
+            close(AllModelsApiException(0, "Blocked: API key can only be sent over HTTPS to ${AllModelsDefaults.OFFICIAL_API_HOST}."))
+            return@callbackFlow
+        }
+
+        val payload = buildRequest(config, history, stream = true)
         val payloadJson = json.encodeToString(payload)
         val request = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/chat/completions")
-            .header("Authorization", "Bearer ${apiKey.trim()}")
+            .url(endpointUrl)
+            .header("Authorization", "Bearer $cleanKey")
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
             .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
@@ -129,7 +150,7 @@ class AllModelsClient(
                 response.use { resp ->
                     if (!resp.isSuccessful) {
                         val errorBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
-                        close(AllModelsApiException(resp.code, parseErrorMessage(resp.code, errorBody)))
+                        close(parseApiException(resp.code, errorBody))
                         return
                     }
 
@@ -191,26 +212,116 @@ class AllModelsClient(
         }
     }
 
-    suspend fun fetchCredits(apiKey: String): Result<CreditsData> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
-            return@withContext Result.failure(AllModelsApiException(401, "API key is empty."))
+    /**
+     * Zero-cost live verification via GET /oai/credits.
+     * Confirms key validity and remaining credit balance without spending tokens.
+     */
+    suspend fun verifyApiKey(apiKey: String): ApiKeyVerificationResult = withContext(Dispatchers.IO) {
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isEmpty()) {
+            return@withContext ApiKeyVerificationResult.InvalidKey("Paste your AllModels API key first.")
+        }
+
+        val endpointUrl = "${baseUrl.trimEnd('/')}/credits"
+        if (!isAuthorizedDestination(endpointUrl)) {
+            return@withContext ApiKeyVerificationResult.NetworkError(
+                "Blocked: API key can only be sent over HTTPS to ${AllModelsDefaults.OFFICIAL_API_HOST}."
+            )
         }
 
         val request = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/credits")
-            .header("Authorization", "Bearer ${apiKey.trim()}")
+            .url(endpointUrl)
+            .header("Authorization", "Bearer $cleanKey")
             .get()
+            .build()
+
+        try {
+            okHttpClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                when {
+                    resp.isSuccessful -> {
+                        val parsed = json.decodeFromString<CreditsResponse>(body)
+                        val data = parsed.data ?: CreditsData()
+                        if (data.remainingUsd > 0.0) {
+                            ApiKeyVerificationResult.ValidWithBalance(data)
+                        } else {
+                            ApiKeyVerificationResult.ValidZeroBalance(data)
+                        }
+                    }
+                    resp.code == 401 -> ApiKeyVerificationResult.InvalidKey(
+                        "Invalid or revoked API key. Check for extra characters or generate a new key in AllModels."
+                    )
+                    resp.code == 403 -> ApiKeyVerificationResult.AccountRestricted(
+                        parseApiException(resp.code, body).message
+                    )
+                    else -> ApiKeyVerificationResult.NetworkError(
+                        parseApiException(resp.code, body).message
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            ApiKeyVerificationResult.NetworkError(
+                "Connection failed: ${e.message ?: "check your internet connection"}"
+            )
+        }
+    }
+
+    /**
+     * Optional 1-token chat ping to confirm the user's AllModels Guardrail allows
+     * the chosen model and ZDR provider route (catches 403 provider_not_allowed / 404).
+     */
+    suspend fun testModelRoute(
+        apiKey: String,
+        config: ChatRequestConfig
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isEmpty()) {
+            return@withContext Result.failure(AllModelsApiException(401, "API key is empty."))
+        }
+
+        val endpointUrl = "${baseUrl.trimEnd('/')}/chat/completions"
+        if (!isAuthorizedDestination(endpointUrl)) {
+            return@withContext Result.failure(
+                AllModelsApiException(0, "Blocked: API key can only be sent over HTTPS to ${AllModelsDefaults.OFFICIAL_API_HOST}.")
+            )
+        }
+
+        val payload = buildRequest(
+            config = config.copy(systemPrompt = ""),
+            history = listOf(ApiMessage("user", "hi")),
+            stream = false,
+            maxTokens = 1
+        )
+        val payloadJson = json.encodeToString(payload)
+        val request = Request.Builder()
+            .url(endpointUrl)
+            .header("Authorization", "Bearer $cleanKey")
+            .header("Content-Type", "application/json")
+            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
         runCatching {
             okHttpClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    throw AllModelsApiException(resp.code, parseErrorMessage(resp.code, body))
+                    throw parseApiException(resp.code, body)
                 }
-                val parsed = json.decodeFromString<CreditsResponse>(body)
-                parsed.data ?: CreditsData()
+                val parsed = runCatching {
+                    json.decodeFromString<ChatCompletionNonStreamResponse>(body)
+                }.getOrNull()
+                val provider = parsed?.provider?.takeIf { it.isNotBlank() } ?: "AllModels"
+                "Route verified via $provider"
             }
+        }
+    }
+
+    suspend fun fetchCredits(apiKey: String): Result<CreditsData> = withContext(Dispatchers.IO) {
+        when (val check = verifyApiKey(apiKey)) {
+            is ApiKeyVerificationResult.ValidWithBalance -> Result.success(check.credits)
+            is ApiKeyVerificationResult.ValidZeroBalance -> Result.success(check.credits)
+            is ApiKeyVerificationResult.InvalidKey -> Result.failure(AllModelsApiException(401, check.message))
+            is ApiKeyVerificationResult.AccountRestricted -> Result.failure(AllModelsApiException(403, check.message))
+            is ApiKeyVerificationResult.NetworkError -> Result.failure(AllModelsApiException(0, check.message))
         }
     }
 
@@ -231,7 +342,7 @@ class AllModelsClient(
             okHttpClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    throw AllModelsApiException(resp.code, parseErrorMessage(resp.code, body))
+                    throw parseApiException(resp.code, body)
                 }
                 val parsed = json.decodeFromString<AllModelsCatalogResponse>(body)
                 parsed.data
@@ -249,22 +360,46 @@ class AllModelsClient(
         }
     }
 
-    internal fun parseErrorMessage(statusCode: Int, rawBody: String): String {
+    internal fun isAuthorizedDestination(url: String): Boolean {
+        if (!enforceOfficialHost) return true
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return parsed.scheme.equals("https", ignoreCase = true) &&
+            parsed.host.equals(AllModelsDefaults.OFFICIAL_API_HOST, ignoreCase = true)
+    }
+
+    internal fun parseApiException(statusCode: Int, rawBody: String): AllModelsApiException {
         val parsed = runCatching { json.decodeFromString<ApiErrorEnvelope>(rawBody) }.getOrNull()
         val apiMessage = parsed?.error?.message?.takeIf { it.isNotBlank() }
-        val fallback = when (statusCode) {
-            401 -> "Invalid or missing AllModels API key."
-            402 -> "Insufficient AllModels credit balance."
-            404 -> "Model not found or provider routing excluded all routes."
-            429 -> "Rate limited across eligible providers. Try again shortly."
-            502, 503 -> "AllModels upstream providers are temporarily unavailable."
+        val apiCode = parsed?.error?.code?.takeIf { it.isNotBlank() }
+
+        val friendly = when {
+            apiCode == "provider_not_allowed" ->
+                "Blocked by your AllModels Guardrail (provider_not_allowed). Allow ZDR providers (hopper/lyber/nodecode) on this key or change routing."
+            apiCode == "tenant_disabled" ->
+                "This AllModels account or key is disabled."
+            apiCode == "invalid_api_key" || statusCode == 401 ->
+                "Invalid or revoked AllModels API key."
+            apiCode == "insufficient_balance" || statusCode == 402 ->
+                "Insufficient AllModels credit balance. Top up at dash.allmodels.io/billing."
+            statusCode == 403 ->
+                apiMessage ?: "Access forbidden (HTTP 403). Check your key's Guardrail settings in AllModels."
+            statusCode == 404 ->
+                "Model not found or provider routing excluded all eligible routes."
+            statusCode == 429 ->
+                "Rate limited across eligible providers. Try again shortly."
+            statusCode == 502 || statusCode == 503 ->
+                "AllModels upstream providers are temporarily unavailable."
+            apiMessage != null -> "HTTP $statusCode: $apiMessage"
             else -> "Request failed (HTTP $statusCode)."
         }
-        return if (apiMessage != null) "HTTP $statusCode: $apiMessage" else fallback
+        return AllModelsApiException(statusCode, friendly, apiCode)
     }
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun sanitizeApiKey(raw: String): String =
+            raw.replace(Regex("\\s+"), "").trim()
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)

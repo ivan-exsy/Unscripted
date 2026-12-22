@@ -75,6 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.allmodelsvoice.data.ChatMessageEntity
 import com.personal.allmodelsvoice.network.AllModelsDefaults
 import com.personal.allmodelsvoice.network.RoutingPreset
+import com.personal.allmodelsvoice.ui.components.ApiKeySetupDialog
 import com.personal.allmodelsvoice.ui.components.ChatSettingsDialog
 import com.personal.allmodelsvoice.ui.components.GlobalSettingsDialog
 import com.personal.allmodelsvoice.ui.components.ModelSelectorDialog
@@ -105,6 +106,7 @@ fun VoiceChatScreen(
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showGlobalSettings by remember { mutableStateOf(false) }
+    var showApiKeySetup by remember { mutableStateOf(false) }
     var showThreadsDialog by remember { mutableStateOf(false) }
     var showModelSelector by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
@@ -221,7 +223,7 @@ fun VoiceChatScreen(
                 if (globalSettings.apiKey.isBlank()) {
                     ApiKeyMissingBanner(onOpenSettings = {
                         menuExpanded = false
-                        showGlobalSettings = true
+                        showApiKeySetup = true
                     })
                 }
 
@@ -438,6 +440,10 @@ fun VoiceChatScreen(
             credits = uiState.credits,
             isCheckingCredits = uiState.isCheckingCredits,
             creditsError = uiState.creditsError,
+            onOpenApiKeySetup = {
+                showGlobalSettings = false
+                showApiKeySetup = true
+            },
             onOpenSystemPrompt = {
                 showGlobalSettings = false
                 showChatSettings = true
@@ -459,6 +465,20 @@ fun VoiceChatScreen(
             onOpenSystemTtsSettings = onOpenSystemTtsSettings,
             onDismiss = { showGlobalSettings = false },
             onSave = { updated -> viewModel.saveGlobalSettings(updated) }
+        )
+    }
+
+    if (showApiKeySetup) {
+        ApiKeySetupDialog(
+            existingApiKey = globalSettings.apiKey,
+            isSecureStorageAvailable = globalSettings.isSecureStorageAvailable,
+            activeModelId = activeSession?.model ?: globalSettings.defaultModel,
+            onOpenDashboard = { onOpenUrl(AllModelsDefaults.DASHBOARD_URL) },
+            onOpenBilling = { onOpenUrl(AllModelsDefaults.BILLING_URL) },
+            onVerifyAndSave = { rawKey -> viewModel.verifyAndSaveApiKey(rawKey) },
+            onTestRoute = { rawKey -> viewModel.testModelRoute(rawKey) },
+            onClearKey = { viewModel.clearApiKey() },
+            onDismiss = { showApiKeySetup = false }
         )
     }
 

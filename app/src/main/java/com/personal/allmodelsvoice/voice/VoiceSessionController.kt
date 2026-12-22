@@ -307,6 +307,46 @@ class VoiceSessionController(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    suspend fun verifyAndSaveApiKey(rawKey: String): com.personal.allmodelsvoice.network.ApiKeyVerificationResult {
+        val result = apiClient.verifyApiKey(rawKey)
+        when (result) {
+            is com.personal.allmodelsvoice.network.ApiKeyVerificationResult.ValidWithBalance -> {
+                settingsStore.saveApiKey(rawKey)
+                _uiState.update {
+                    it.copy(
+                        credits = result.credits,
+                        creditsError = null,
+                        errorMessage = null
+                    )
+                }
+            }
+            is com.personal.allmodelsvoice.network.ApiKeyVerificationResult.ValidZeroBalance -> {
+                settingsStore.saveApiKey(rawKey)
+                _uiState.update {
+                    it.copy(
+                        credits = result.credits,
+                        creditsError = null,
+                        errorMessage = null
+                    )
+                }
+            }
+            else -> Unit
+        }
+        return result
+    }
+
+    suspend fun testModelRoute(rawKey: String): Result<String> {
+        val config = activeSession.value?.toRequestConfig()
+            ?: globalSettings.value.toNewChatSession().toRequestConfig()
+        return apiClient.testModelRoute(rawKey, config)
+    }
+
+    fun clearApiKey() {
+        stopAllAudioAndStreams()
+        settingsStore.clearApiKey()
+        _uiState.update { it.copy(credits = null, creditsError = null) }
+    }
+
     fun refreshCredits() {
         val key = globalSettings.value.apiKey
         scope.launch {

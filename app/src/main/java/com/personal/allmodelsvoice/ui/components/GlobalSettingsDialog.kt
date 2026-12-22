@@ -19,17 +19,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,8 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.personal.allmodelsvoice.data.GlobalSettings
@@ -70,6 +66,7 @@ fun GlobalSettingsDialog(
     credits: CreditsData?,
     isCheckingCredits: Boolean,
     creditsError: String?,
+    onOpenApiKeySetup: () -> Unit,
     onOpenSystemPrompt: () -> Unit,
     onOpenBilling: () -> Unit,
     onOpenModelSelector: () -> Unit,
@@ -81,8 +78,6 @@ fun GlobalSettingsDialog(
     onDismiss: () -> Unit,
     onSave: (GlobalSettings) -> Unit
 ) {
-    var apiKey by remember(settings) { mutableStateOf(settings.apiKey) }
-    var showApiKey by remember { mutableStateOf(false) }
     var defaultSystemPrompt by remember(settings) { mutableStateOf(settings.defaultSystemPrompt) }
     var defaultRouting by remember(settings) { mutableStateOf(settings.defaultRoutingPreset) }
     var defaultCustomOrder by remember(settings) { mutableStateOf(settings.defaultCustomProviderOrder) }
@@ -107,7 +102,7 @@ fun GlobalSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. Quick navigation cards: Voice (picker), System Prompt, Model Selector, Billing
+                // 1. Primary Settings Action Cards
                 SettingsActionCard(
                     icon = Icons.Default.RecordVoiceOver,
                     title = "Voice (Picker)",
@@ -133,6 +128,18 @@ fun GlobalSettingsDialog(
                 )
 
                 SettingsActionCard(
+                    icon = Icons.Default.Key,
+                    title = "AllModels API Key",
+                    subtitle = when {
+                        settings.apiKey.isBlank() -> "Not connected — tap for guided setup & verification"
+                        settings.isSecureStorageAvailable -> "Encrypted via Android Keystore • Tap to verify / rotate"
+                        else -> "Session memory only • Tap to verify / rotate"
+                    },
+                    trailingIcon = Icons.Default.ChevronRight,
+                    onClick = onOpenApiKeySetup
+                )
+
+                SettingsActionCard(
                     icon = Icons.Default.AccountBalanceWallet,
                     title = "Billing & Credits",
                     subtitle = when {
@@ -144,61 +151,33 @@ fun GlobalSettingsDialog(
                     onClick = onOpenBilling
                 )
 
-                HorizontalDivider()
-
-                // 2. API Key & Live Balance Check
-                Text(
-                    text = "AllModels API Key",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("API Key (stored encrypted)") },
-                    placeholder = { Text("am_...") },
-                    singleLine = true,
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle API key visibility"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = creditsError ?: "Direct calls to api.allmodels.io/oai",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (creditsError != null) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            onSave(settings.copy(apiKey = apiKey.trim()))
-                            onRefreshCredits()
-                        },
-                        enabled = !isCheckingCredits && apiKey.isNotBlank()
+                if (settings.apiKey.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Check Balance")
+                        Text(
+                            text = creditsError ?: "HTTPS-only to api.allmodels.io",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (creditsError != null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onRefreshCredits,
+                            enabled = !isCheckingCredits
+                        ) {
+                            Text("Check Balance")
+                        }
                     }
                 }
 
                 HorizontalDivider()
 
-                // 3. Speech & Voice Tuning
+                // 2. Speech & Background Hands-Free
                 Text(
-                    text = "Voice & Speech Tuning (\$0 On-Device)",
+                    text = "Voice & Background Hands-Free (\$0 On-Device)",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -270,7 +249,7 @@ fun GlobalSettingsDialog(
 
                 HorizontalDivider()
 
-                // 4. Routing & Defaults for New Chats
+                // 3. Routing & Defaults for New Chats
                 Text(
                     text = "Routing & Defaults for New Chats",
                     style = MaterialTheme.typography.labelLarge,
@@ -361,7 +340,6 @@ fun GlobalSettingsDialog(
                 onClick = {
                     onSave(
                         settings.copy(
-                            apiKey = apiKey.trim(),
                             defaultSystemPrompt = defaultSystemPrompt.trim(),
                             defaultModel = settings.defaultModel.ifBlank { AllModelsDefaults.DEFAULT_MODEL },
                             defaultRoutingPreset = defaultRouting,

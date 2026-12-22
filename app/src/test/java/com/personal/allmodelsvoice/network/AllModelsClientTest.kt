@@ -6,6 +6,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -19,7 +20,10 @@ class AllModelsClientTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        client = AllModelsClient(baseUrl = server.url("/oai").toString())
+        client = AllModelsClient(
+            baseUrl = server.url("/oai").toString(),
+            enforceOfficialHost = false
+        )
     }
 
     @After
@@ -50,7 +54,6 @@ class AllModelsClientTest {
         assertEquals(listOf("hopper", "lyber", "nodecode"), request.provider?.order)
         assertEquals(true, request.provider?.zdr)
         assertEquals(true, request.provider?.allowFallbacks)
-        // 1 system prompt + last 4 history messages
         assertEquals(5, request.messages.size)
         assertEquals("system", request.messages.first().role)
         assertEquals("msg-3", request.messages[1].content)
@@ -121,6 +124,63 @@ class AllModelsClientTest {
     }
 
     @Test
+    fun verifyApiKeyDistinguishesBalanceZeroInvalidAndRestricted() = runTest {
+        // 1. Valid with balance
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":{"total_credits":1.5,"total_usage":0}}"""))
+        val valid = client.verifyApiKey("  am_valid_key\n")
+        assertTrue(valid is ApiKeyVerificationResult.ValidWithBalance)
+        assertEquals(1.5, (valid as ApiKeyVerificationResult.ValidWithBalance).credits.remainingUsd, 0.0001)
+        assertEquals("Bearer am_valid_key", server.takeRequest().getHeader("Authorization"))
+
+        // 2. Valid but zero balance
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":{"total_credits":0.0,"total_usage":0}}"""))
+        val zero = client.verifyApiKey("am_zero_key")
+        assertTrue(zero is ApiKeyVerificationResult.ValidZeroBalance)
+        server.takeRequest()
+
+        // 3. Invalid key (401)
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"code":"invalid_api_key","message":"Bad key"}}"""))
+        val invalid = client.verifyApiKey("am_bad_key")
+        assertTrue(invalid is ApiKeyVerificationResult.InvalidKey)
+        server.takeRequest()
+
+        // 4. Restricted account (403)
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":{"code":"tenant_disabled","message":"Disabled"}}"""))
+        val restricted = client.verifyApiKey("am_disabled")
+        assertTrue(restricted is ApiKeyVerificationResult.AccountRestricted)
+        server.takeRequest()
+    }
+
+    @Test
+    fun testModelRouteDetectsProviderAndGuardrailBlocks() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"r1","provider":"hopper"}"""))
+        val ok = client.testModelRoute("am_test", ChatRequestConfig())
+        assertTrue(ok.isSuccess)
+        assertEquals("Route verified via hopper", ok.getOrThrow())
+        val reqBody = server.takeRequest().body.readUtf8()
+        assertTrue(reqBody.contains("\"max_tokens\":1"))
+        assertTrue(reqBody.contains("\"stream\":false"))
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .setBody("""{"error":{"code":"provider_not_allowed","message":"Provider blocked"}}""")
+        )
+        val blocked = client.testModelRoute("am_test", ChatRequestConfig())
+        assertTrue(blocked.isFailure)
+        assertTrue(blocked.exceptionOrNull()!!.message!!.contains("Guardrail"))
+    }
+
+    @Test
+    fun hostPinningRejectsCleartextAndNonAllModelsHosts() {
+        val strictClient = AllModelsClient(enforceOfficialHost = true)
+        assertTrue(strictClient.isAuthorizedDestination("https://api.allmodels.io/oai/credits"))
+        assertTrue(strictClient.isAuthorizedDestination("https://api.allmodels.io/oai/chat/completions"))
+        assertFalse(strictClient.isAuthorizedDestination("http://api.allmodels.io/oai/credits"))
+        assertFalse(strictClient.isAuthorizedDestination("https://evil.example.com/oai/credits"))
+    }
+
+    @Test
     fun fetchAvailableModelsFiltersVariantsAndParsesPricing() = runTest {
         val catalogJson = """
             {
@@ -141,7 +201,6 @@ class AllModelsClientTest {
         val models = result.getOrThrow()
         assertEquals("/or/models", server.takeRequest().path)
         assertEquals(2, models.size)
-        // Default DeepSeek Flash Abliterated is prioritized first
         assertEquals("deepseek/deepseek-v4.1-flash-abliterated", models[0].id)
         assertEquals(0.116, models[0].inputPerMillionUsd!!, 0.001)
         assertEquals("z-ai/glm-5.3-abliterated", models[1].id)
