@@ -52,6 +52,30 @@ class ChatRepository(
         dao.touchSession(chatId)
     }
 
+    suspend fun getMessageCount(chatId: Long): Int = dao.getMessageCount(chatId)
+
+    /**
+     * Switches to a clean empty thread refreshed with current global defaults
+     * (including the latest saved default system prompt), reusing an existing empty
+     * thread if one already exists to avoid empty thread clutter.
+     */
+    suspend fun openOrReuseFreshEmptyChat(): Long {
+        val freshDefaults = settingsStore.settings.value.toNewChatSession()
+        val existingEmpty = dao.getMostRecentEmptySession()
+        return if (existingEmpty != null) {
+            val refreshed = freshDefaults.copy(
+                id = existingEmpty.id,
+                createdAt = existingEmpty.createdAt,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.updateSession(refreshed)
+            settingsStore.setLastActiveChatId(existingEmpty.id)
+            existingEmpty.id
+        } else {
+            createChat(freshDefaults)
+        }
+    }
+
     suspend fun getMessages(chatId: Long): List<ChatMessageEntity> = dao.getMessages(chatId)
 
     suspend fun addUserMessage(chatId: Long, content: String): Long {

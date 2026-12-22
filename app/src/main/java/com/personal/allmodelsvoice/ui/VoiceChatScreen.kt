@@ -92,6 +92,7 @@ fun VoiceChatScreen(
     viewModel: VoiceChatViewModel,
     onRequestMicAndToggle: () -> Unit,
     onToggleBackgroundHandsFree: (Boolean) -> Unit,
+    onCloseChat: () -> Unit,
     onOpenSystemTtsSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onOpenUrl: (String) -> Unit
@@ -168,6 +169,17 @@ fun VoiceChatScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                },
+                actions = {
+                    IconButton(onClick = {
+                        menuExpanded = false
+                        onCloseChat()
+                    }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close chat"
+                        )
                     }
                 }
             )

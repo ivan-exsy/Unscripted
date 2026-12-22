@@ -257,6 +257,14 @@ class VoiceSessionController(
     fun startNewChat(customSession: ChatSessionEntity? = null) {
         stopAllAudioAndStreams()
         scope.launch {
+            if (customSession != null) {
+                val cleanPrompt = customSession.systemPrompt.trim()
+                if (cleanPrompt != globalSettings.value.defaultSystemPrompt) {
+                    settingsStore.updateSettings(
+                        globalSettings.value.copy(defaultSystemPrompt = cleanPrompt)
+                    )
+                }
+            }
             val template = customSession ?: globalSettings.value.toNewChatSession()
             val newId = repository.createChat(template)
             _activeChatId.value = newId
@@ -266,8 +274,29 @@ class VoiceSessionController(
 
     fun updateActiveChatSettings(updated: ChatSessionEntity) {
         scope.launch {
-            repository.updateChatSettings(updated)
+            val cleanPrompt = updated.systemPrompt.trim()
+            if (cleanPrompt != globalSettings.value.defaultSystemPrompt) {
+                settingsStore.updateSettings(
+                    globalSettings.value.copy(defaultSystemPrompt = cleanPrompt)
+                )
+            }
+            repository.updateChatSettings(updated.copy(systemPrompt = cleanPrompt))
             ttsManager.setSpeechRate(updated.speechRate)
+        }
+    }
+
+    fun closeCurrentChat(onAlreadyEmpty: () -> Unit) {
+        stopAllAudioAndStreams()
+        scope.launch {
+            val currentId = _activeChatId.value
+            val count = if (currentId > 0L) repository.getMessageCount(currentId) else 0
+            if (count > 0) {
+                val freshId = repository.openOrReuseFreshEmptyChat()
+                _activeChatId.value = freshId
+                _uiState.update { it.copy(errorMessage = null) }
+            } else {
+                onAlreadyEmpty()
+            }
         }
     }
 

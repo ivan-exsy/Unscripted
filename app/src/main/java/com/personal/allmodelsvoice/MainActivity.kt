@@ -72,12 +72,25 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     onRequestMicAndToggle = { ensureMicPermissionThenToggle() },
                     onToggleBackgroundHandsFree = { enable -> handleBackgroundHandsFreeToggle(enable) },
+                    onCloseChat = { handleCloseChat() },
                     onOpenSystemTtsSettings = { openAndroidTtsSettings() },
                     onOpenBatterySettings = { openBatterySettings() },
                     onOpenUrl = { url -> openExternalUrl(url) }
                 )
             }
         }
+    }
+
+    private fun handleCloseChat() {
+        viewModel.closeCurrentChat(
+            onAlreadyEmpty = {
+                if (viewModel.uiState.value.backgroundSessionActive) {
+                    moveTaskToBack(true)
+                } else {
+                    finish()
+                }
+            }
+        )
     }
 
     private fun ensureMicPermissionThenToggle() {

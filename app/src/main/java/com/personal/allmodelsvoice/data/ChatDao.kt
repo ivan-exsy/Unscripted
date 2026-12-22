@@ -33,6 +33,21 @@ interface ChatDao {
     @Query("SELECT * FROM chat_sessions ORDER BY updatedAt DESC, id DESC LIMIT 1")
     suspend fun getMostRecentSession(): ChatSessionEntity?
 
+    @Query(
+        """
+        SELECT s.* FROM chat_sessions s
+        LEFT JOIN chat_messages m ON m.chatId = s.id
+        GROUP BY s.id
+        HAVING COUNT(m.id) = 0
+        ORDER BY s.updatedAt DESC, s.id DESC
+        LIMIT 1
+        """
+    )
+    suspend fun getMostRecentEmptySession(): ChatSessionEntity?
+
+    @Query("SELECT COUNT(*) FROM chat_messages WHERE chatId = :chatId")
+    suspend fun getMessageCount(chatId: Long): Int
+
     @Insert
     suspend fun insertSession(session: ChatSessionEntity): Long
 

@@ -82,7 +82,6 @@ fun ChatSettingsDialog(
 ) {
     var title by remember(initialSession) { mutableStateOf(initialSession.title) }
     var systemPrompt by remember(initialSession) { mutableStateOf(initialSession.systemPrompt) }
-    var saveAsDefaultPrompt by remember { mutableStateOf(false) }
     var model by remember(initialSession) { mutableStateOf(initialSession.model) }
     var routingPreset by remember(initialSession) {
         mutableStateOf(RoutingPreset.fromName(initialSession.routingPreset))
@@ -118,7 +117,7 @@ fun ChatSettingsDialog(
                 )
 
                 Text(
-                    text = "System Prompt (for this chat)",
+                    text = "System Prompt (carries over as default for next chats)",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -142,15 +141,11 @@ fun ChatSettingsDialog(
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                if (onSaveAsDefaultPrompt != null) {
-                    SettingSwitchRow(
-                        title = "Use as default for new threads",
-                        subtitle = "Also update the default system prompt for future chats",
-                        checked = saveAsDefaultPrompt,
-                        onCheckedChange = { saveAsDefaultPrompt = it }
-                    )
-                }
+                Text(
+                    text = "Saving this prompt automatically sets it as the new default for future chats.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 HorizontalDivider()
 
@@ -322,9 +317,7 @@ fun ChatSettingsDialog(
                 onClick = {
                     val resolvedMaxContext = if (maxContext >= 100) 0 else maxContext
                     val trimmedPrompt = systemPrompt.trim()
-                    if (saveAsDefaultPrompt) {
-                        onSaveAsDefaultPrompt?.invoke(trimmedPrompt)
-                    }
+                    onSaveAsDefaultPrompt?.invoke(trimmedPrompt)
                     onSave(
                         initialSession.copy(
                             title = title.trim().ifEmpty { "New Chat" },

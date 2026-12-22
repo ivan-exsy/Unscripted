@@ -58,6 +58,7 @@ class VoiceChatViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectChat(chatId: Long) = controller.selectChat(chatId)
     fun startNewChat(customSession: ChatSessionEntity? = null) = controller.startNewChat(customSession)
+    fun closeCurrentChat(onAlreadyEmpty: () -> Unit) = controller.closeCurrentChat(onAlreadyEmpty)
     fun updateActiveChatSettings(updated: ChatSessionEntity) = controller.updateActiveChatSettings(updated)
     fun toggleHandsFreeForActiveChat() = controller.toggleHandsFreeForActiveChat()
     fun deleteChat(chatId: Long) = controller.deleteChat(chatId)
