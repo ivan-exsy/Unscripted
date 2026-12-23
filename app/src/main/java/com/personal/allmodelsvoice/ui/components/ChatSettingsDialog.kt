@@ -93,7 +93,6 @@ fun ChatSettingsDialog(
     var temperature by remember(initialSession) { mutableFloatStateOf(initialSession.temperature) }
     var maxContext by remember(initialSession) { mutableIntStateOf(initialSession.maxContextMessages) }
     var speechRate by remember(initialSession) { mutableFloatStateOf(initialSession.speechRate) }
-    var handsFree by remember(initialSession) { mutableStateOf(initialSession.handsFreeLoop) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -288,13 +287,6 @@ fun ChatSettingsDialog(
                     )
                 }
 
-                SettingSwitchRow(
-                    title = "Hands-free continuous loop",
-                    subtitle = "Automatically listen again after AI finishes speaking",
-                    checked = handsFree,
-                    onCheckedChange = { handsFree = it }
-                )
-
                 if (!isNewChat && onClearMessages != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     OutlinedButton(
@@ -331,7 +323,7 @@ fun ChatSettingsDialog(
                             temperature = temperature,
                             maxContextMessages = resolvedMaxContext,
                             speechRate = speechRate,
-                            handsFreeLoop = handsFree
+                            handsFreeLoop = initialSession.handsFreeLoop
                         )
                     )
                 }

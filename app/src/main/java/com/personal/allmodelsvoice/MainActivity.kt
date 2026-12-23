@@ -24,23 +24,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: VoiceChatViewModel by viewModels()
 
-    private var pendingStartListeningAfterBgEnable = false
-
-    private val requestMicPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            viewModel.onMicButtonTapped()
-        } else {
-            Toast.makeText(
-                this,
-                "Microphone permission is needed for voice chat.",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-
-    private val requestBackgroundPermissionsLauncher = registerForActivityResult(
+    private val requestVoicePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
@@ -50,18 +34,14 @@ class MainActivity : ComponentActivity() {
             ) == PackageManager.PERMISSION_GRANTED
 
         if (micGranted) {
-            viewModel.startBackgroundSession(
-                startListeningImmediately = pendingStartListeningAfterBgEnable
-            )
+            viewModel.onTalkButtonToggled()
         } else {
-            viewModel.setBackgroundHandsFreePreference(false)
             Toast.makeText(
                 this,
-                "Microphone permission is required for Background Hands-Free mode.",
+                "Microphone permission is needed for voice chat.",
                 Toast.LENGTH_LONG
             ).show()
         }
-        pendingStartListeningAfterBgEnable = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,8 +57,7 @@ class MainActivity : ComponentActivity() {
             AllModelsVoiceTheme {
                 VoiceChatScreen(
                     viewModel = viewModel,
-                    onRequestMicAndToggle = { ensureMicPermissionThenToggle() },
-                    onToggleBackgroundHandsFree = { enable -> handleBackgroundHandsFreeToggle(enable) },
+                    onRequestTalkToggle = { ensureVoicePermissionsThenToggle() },
                     onCloseChat = { handleCloseChat() },
                     onOpenSystemTtsSettings = { openAndroidTtsSettings() },
                     onOpenBatterySettings = { openBatterySettings() },
@@ -100,22 +79,10 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun ensureMicPermissionThenToggle() {
-        val hasMic = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        if (hasMic) {
-            viewModel.onMicButtonTapped()
-        } else {
-            requestMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
-    private fun handleBackgroundHandsFreeToggle(enable: Boolean) {
-        if (!enable) {
-            viewModel.stopBackgroundSession()
+    private fun ensureVoicePermissionsThenToggle() {
+        // Turning OFF never needs a permission check.
+        if (viewModel.uiState.value.isTalkSessionActive) {
+            viewModel.onTalkButtonToggled()
             return
         }
 
@@ -133,10 +100,9 @@ class MainActivity : ComponentActivity() {
         }
 
         if (needed.isEmpty()) {
-            viewModel.startBackgroundSession(startListeningImmediately = false)
+            viewModel.onTalkButtonToggled()
         } else {
-            pendingStartListeningAfterBgEnable = false
-            requestBackgroundPermissionsLauncher.launch(needed.toTypedArray())
+            requestVoicePermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 

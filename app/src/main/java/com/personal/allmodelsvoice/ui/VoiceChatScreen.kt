@@ -1,11 +1,18 @@
 package com.personal.allmodelsvoice.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,20 +40,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.HeadsetMic
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -90,8 +94,7 @@ private const val MENU_AUTO_SHRINK_MS = 4_000L
 @Composable
 fun VoiceChatScreen(
     viewModel: VoiceChatViewModel,
-    onRequestMicAndToggle: () -> Unit,
-    onToggleBackgroundHandsFree: (Boolean) -> Unit,
+    onRequestTalkToggle: () -> Unit,
     onCloseChat: () -> Unit,
     onOpenSystemTtsSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -125,8 +128,8 @@ fun VoiceChatScreen(
     }
 
     // Also shrink immediately when voice activity starts
-    LaunchedEffect(uiState.phase) {
-        if (uiState.phase != VoicePhase.IDLE) {
+    LaunchedEffect(uiState.phase, uiState.isTalkSessionActive) {
+        if (uiState.isTalkSessionActive || uiState.phase != VoicePhase.IDLE) {
             menuExpanded = false
         }
     }
@@ -186,12 +189,11 @@ fun VoiceChatScreen(
         },
         bottomBar = {
             VoiceBottomDock(
+                isTalkSessionActive = uiState.isTalkSessionActive,
                 phase = uiState.phase,
                 rmsLevel = uiState.rmsLevel,
                 partialTranscript = uiState.partialTranscript,
                 menuExpanded = menuExpanded,
-                handsFreeEnabled = activeSession?.handsFreeLoop ?: true,
-                backgroundActive = uiState.backgroundSessionActive,
                 showKeyboardInput = showKeyboardInput,
                 draftText = draftText,
                 onDraftTextChange = { draftText = it },
@@ -205,21 +207,19 @@ fun VoiceChatScreen(
                     viewModel.sendTextMessage(draftText)
                     draftText = ""
                 },
-                onToggleHandsFree = {
+                onTalkTapped = {
                     menuExpanded = false
-                    viewModel.toggleHandsFreeForActiveChat()
+                    onRequestTalkToggle()
                 },
-                onToggleBackground = {
+                onInterruptOrStopTapped = {
                     menuExpanded = false
-                    onToggleBackgroundHandsFree(!uiState.backgroundSessionActive)
-                },
-                onMicTapped = {
-                    menuExpanded = false
-                    onRequestMicAndToggle()
-                },
-                onStopTapped = {
-                    menuExpanded = false
-                    viewModel.stopAllAudioAndStreams()
+                    if (uiState.isTalkSessionActive &&
+                        (uiState.phase == VoicePhase.SPEAKING || uiState.phase == VoicePhase.THINKING)
+                    ) {
+                        viewModel.interruptAndListen()
+                    } else {
+                        viewModel.endTalkSession()
+                    }
                 }
             )
         }
@@ -239,12 +239,6 @@ fun VoiceChatScreen(
                     })
                 }
 
-                if (uiState.backgroundSessionActive) {
-                    BackgroundSessionBanner(
-                        onEndSession = { onToggleBackgroundHandsFree(false) }
-                    )
-                }
-
                 uiState.errorMessage?.let { error ->
                     ErrorBanner(
                         message = error,
@@ -253,9 +247,7 @@ fun VoiceChatScreen(
                 }
 
                 if (messages.isEmpty() && uiState.streamingAssistantText.isEmpty()) {
-                    EmptyChatView(
-                        modifier = Modifier.weight(1f)
-                    )
+                    EmptyChatView(modifier = Modifier.weight(1f))
                 } else {
                     LazyColumn(
                         state = listState,
@@ -448,7 +440,6 @@ fun VoiceChatScreen(
             activeChatModelId = activeSession?.model ?: globalSettings.defaultModel,
             activeChatSystemPrompt = activeSession?.systemPrompt ?: globalSettings.defaultSystemPrompt,
             activeTtsEngine = uiState.activeTtsEngine,
-            backgroundSessionActive = uiState.backgroundSessionActive,
             credits = uiState.credits,
             isCheckingCredits = uiState.isCheckingCredits,
             creditsError = uiState.creditsError,
@@ -471,7 +462,6 @@ fun VoiceChatScreen(
                 viewModel.refreshVoices()
                 showVoicePicker = true
             },
-            onToggleBackgroundHandsFree = { enabled -> onToggleBackgroundHandsFree(enabled) },
             onOpenBatterySettings = onOpenBatterySettings,
             onRefreshCredits = { viewModel.refreshCredits() },
             onOpenSystemTtsSettings = onOpenSystemTtsSettings,
@@ -549,50 +539,6 @@ private fun ApiKeyMissingBanner(onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun BackgroundSessionBanner(onEndSession: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.HeadsetMic,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Background hands-free active • safe to switch apps",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(onClick = onEndSession, modifier = Modifier.size(26.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "End background session",
-                    tint = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
@@ -640,7 +586,7 @@ private fun EmptyChatView(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Tap the mic below to speak. Replies stream sentence-by-sentence over your Fast ZDR route.",
+            text = "Tap the mic button once for continuous hands-free chat—even if you switch apps. Tap it again to turn the mic off.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -738,23 +684,63 @@ private fun StreamingAssistantBubble(text: String, provider: String?) {
 }
 
 @Composable
+private fun LiveWaveformBars(
+    rmsLevel: Float,
+    barColor: Color,
+    isListening: Boolean
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "waveTransition")
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "wavePhase"
+    )
+
+    val multipliers = listOf(0.55f, 0.9f, 1.0f, 0.85f, 0.5f)
+    val phaseOffsets = listOf(0.15f, 0.65f, 0.35f, 0.85f, 0.25f)
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        multipliers.forEachIndexed { idx, baseWeight ->
+            val oscillating = ((wavePhase + phaseOffsets[idx]) % 1f)
+            val energy = if (isListening) {
+                (0.28f + rmsLevel * 0.72f) * (0.65f + oscillating * 0.35f)
+            } else {
+                0.32f + oscillating * 0.45f
+            }
+            val heightDp = (8f + 22f * baseWeight * energy).coerceIn(7f, 30f).dp
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(heightDp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(barColor)
+            )
+        }
+    }
+}
+
+@Composable
 private fun VoiceBottomDock(
+    isTalkSessionActive: Boolean,
     phase: VoicePhase,
     rmsLevel: Float,
     partialTranscript: String,
     menuExpanded: Boolean,
-    handsFreeEnabled: Boolean,
-    backgroundActive: Boolean,
     showKeyboardInput: Boolean,
     draftText: String,
     onDraftTextChange: (String) -> Unit,
     onToggleMenu: () -> Unit,
     onToggleKeyboard: () -> Unit,
     onSendText: () -> Unit,
-    onToggleHandsFree: () -> Unit,
-    onToggleBackground: () -> Unit,
-    onMicTapped: () -> Unit,
-    onStopTapped: () -> Unit
+    onTalkTapped: () -> Unit,
+    onInterruptOrStopTapped: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -843,161 +829,172 @@ private fun VoiceBottomDock(
                     )
                 }
 
-                // Bottom-center: Status + Reactive Voice Orb + Hands-Free / BG pills
+                // Bottom-center: Upgraded Latched Hands-Free Talk Button with live listening visualization
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.align(Alignment.Center)
                 ) {
-                    val statusText = when (phase) {
-                        VoicePhase.IDLE -> "Tap to talk"
-                        VoicePhase.LISTENING -> "Listening..."
-                        VoicePhase.THINKING -> "Thinking..."
-                        VoicePhase.SPEAKING -> "Speaking..."
+                    val statusText = when {
+                        !isTalkSessionActive && phase == VoicePhase.IDLE -> "Tap to talk"
+                        phase == VoicePhase.LISTENING -> "Listening • tap to stop"
+                        phase == VoicePhase.THINKING -> "Thinking • tap to stop"
+                        phase == VoicePhase.SPEAKING -> "Speaking • tap to stop"
+                        else -> "Hands-free on • tap to stop"
                     }
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = when (phase) {
-                            VoicePhase.LISTENING -> MaterialTheme.colorScheme.tertiary
-                            VoicePhase.THINKING, VoicePhase.SPEAKING -> MaterialTheme.colorScheme.primary
-                            VoicePhase.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = if (isTalkSessionActive) FontWeight.SemiBold else FontWeight.Normal,
+                        color = when {
+                            !isTalkSessionActive && phase == VoicePhase.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+                            phase == VoicePhase.LISTENING -> MaterialTheme.colorScheme.tertiary
+                            phase == VoicePhase.THINKING -> MaterialTheme.colorScheme.secondary
+                            else -> MaterialTheme.colorScheme.primary
                         }
                     )
 
-                    val orbScale by animateFloatAsState(
-                        targetValue = when (phase) {
-                            VoicePhase.LISTENING -> 1f + (rmsLevel * 0.22f)
-                            VoicePhase.SPEAKING -> 1.06f
-                            else -> 1f
-                        },
-                        label = "orbScale"
-                    )
-                    val orbColor = when (phase) {
-                        VoicePhase.IDLE -> MaterialTheme.colorScheme.primary
-                        VoicePhase.LISTENING -> MaterialTheme.colorScheme.tertiary
-                        VoicePhase.THINKING -> MaterialTheme.colorScheme.secondary
-                        VoicePhase.SPEAKING -> MaterialTheme.colorScheme.primary
+                    val activeVisual = isTalkSessionActive || phase != VoicePhase.IDLE
+                    val orbColor = when {
+                        !activeVisual -> MaterialTheme.colorScheme.primary
+                        phase == VoicePhase.LISTENING -> MaterialTheme.colorScheme.tertiary
+                        phase == VoicePhase.THINKING -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.primary
                     }
+
+                    val infinitePulse = rememberInfiniteTransition(label = "orbPulse")
+                    val breatheScale by infinitePulse.animateFloat(
+                        initialValue = 1.0f,
+                        targetValue = 1.18f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "breatheScale"
+                    )
+                    val rmsBoost by animateFloatAsState(
+                        targetValue = if (phase == VoicePhase.LISTENING) rmsLevel * 0.22f else 0f,
+                        label = "rmsBoost"
+                    )
+                    // Pressed/latched tactile state when session is active
+                    val buttonScale by animateFloatAsState(
+                        targetValue = if (isTalkSessionActive) 0.93f else 1.0f,
+                        label = "pressedScale"
+                    )
 
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(84.dp)
+                        modifier = Modifier.size(92.dp)
                     ) {
-                        if (phase != VoicePhase.IDLE) {
+                        if (activeVisual) {
+                            // Outer pulsing radar ring
+                            Box(
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .scale(breatheScale + rmsBoost)
+                                    .clip(CircleShape)
+                                    .background(orbColor.copy(alpha = 0.22f))
+                            )
+                            // Inner crisp active ring
                             Box(
                                 modifier = Modifier
                                     .size(74.dp)
-                                    .scale(orbScale)
                                     .clip(CircleShape)
-                                    .background(orbColor.copy(alpha = 0.25f))
+                                    .background(orbColor.copy(alpha = 0.14f))
                             )
                         }
                         Surface(
-                            color = orbColor,
+                            color = if (isTalkSessionActive) orbColor.copy(alpha = 0.22f) else orbColor,
                             shape = CircleShape,
-                            shadowElevation = 6.dp,
+                            border = if (isTalkSessionActive) BorderStroke(3.dp, orbColor) else null,
+                            shadowElevation = if (isTalkSessionActive) 0.dp else 6.dp,
                             modifier = Modifier
-                                .size(66.dp)
+                                .size(68.dp)
+                                .scale(buttonScale)
                                 .clip(CircleShape)
-                                .clickable(onClick = onMicTapped)
+                                .clickable(onClick = onTalkTapped)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = when (phase) {
-                                        VoicePhase.LISTENING, VoicePhase.SPEAKING -> Icons.Default.GraphicEq
-                                        else -> Icons.Default.Mic
-                                    },
-                                    contentDescription = "Voice button",
-                                    tint = Color(0xFF06131F),
-                                    modifier = Modifier.size(30.dp)
-                                )
+                                if (activeVisual) {
+                                    LiveWaveformBars(
+                                        rmsLevel = rmsLevel,
+                                        barColor = orbColor,
+                                        isListening = phase == VoicePhase.LISTENING
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Mic,
+                                        contentDescription = "Tap to start hands-free voice chat",
+                                        tint = Color(0xFF06131F),
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
                             }
                         }
                     }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            selected = handsFreeEnabled,
-                            onClick = onToggleHandsFree,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Autorenew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = if (handsFreeEnabled) "Hands-Free" else "Manual",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            modifier = Modifier.height(28.dp)
-                        )
-
-                        FilterChip(
-                            selected = backgroundActive,
-                            onClick = onToggleBackground,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.HeadsetMic,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = if (backgroundActive) "BG On" else "BG",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            modifier = Modifier.height(28.dp)
-                        )
-                    }
                 }
 
-                // Bottom-right corner: Stop (when active) or Type toggle
+                // Bottom-right corner: Skip/Interrupt (when AI speaking/thinking), Stop (when active), or Type
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(bottom = 2.dp)
                 ) {
-                    if (phase != VoicePhase.IDLE) {
-                        FilledIconButton(
-                            onClick = onStopTapped,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
-                                contentColor = MaterialTheme.colorScheme.error
+                    val canSkipAi = isTalkSessionActive &&
+                        (phase == VoicePhase.SPEAKING || phase == VoicePhase.THINKING)
+                    when {
+                        canSkipAi -> {
+                            FilledIconButton(
+                                onClick = onInterruptOrStopTapped,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
+                            ) {
+                                Icon(Icons.Default.SkipNext, contentDescription = "Skip reply and listen")
+                            }
+                            Text(
+                                text = "Skip",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
                             )
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = "Stop")
                         }
-                        Text(
-                            text = "Stop",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    } else {
-                        FilledIconButton(
-                            onClick = onToggleKeyboard,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (showKeyboardInput) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (showKeyboardInput) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant
+
+                        phase != VoicePhase.IDLE || isTalkSessionActive -> {
+                            FilledIconButton(
+                                onClick = onInterruptOrStopTapped,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.2f),
+                                    contentColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Icon(Icons.Default.Stop, contentDescription = "Stop")
+                            }
+                            Text(
+                                text = "Stop",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
                             )
-                        ) {
-                            Icon(Icons.Default.Keyboard, contentDescription = "Toggle text input")
                         }
-                        Text(
-                            text = "Type",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                        else -> {
+                            FilledIconButton(
+                                onClick = onToggleKeyboard,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = if (showKeyboardInput) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (showKeyboardInput) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            ) {
+                                Icon(Icons.Default.Keyboard, contentDescription = "Toggle text input")
+                            }
+                            Text(
+                                text = "Type",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

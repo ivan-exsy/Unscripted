@@ -62,7 +62,6 @@ fun GlobalSettingsDialog(
     activeChatModelId: String,
     activeChatSystemPrompt: String,
     activeTtsEngine: String,
-    backgroundSessionActive: Boolean,
     credits: CreditsData?,
     isCheckingCredits: Boolean,
     creditsError: String?,
@@ -71,7 +70,6 @@ fun GlobalSettingsDialog(
     onOpenBilling: () -> Unit,
     onOpenModelSelector: () -> Unit,
     onOpenVoicePicker: () -> Unit,
-    onToggleBackgroundHandsFree: (Boolean) -> Unit,
     onOpenBatterySettings: () -> Unit,
     onRefreshCredits: () -> Unit,
     onOpenSystemTtsSettings: () -> Unit,
@@ -87,7 +85,6 @@ fun GlobalSettingsDialog(
     var defaultTemp by remember(settings) { mutableFloatStateOf(settings.defaultTemperature) }
     var defaultSpeechRate by remember(settings) { mutableFloatStateOf(settings.defaultSpeechRate) }
     var ttsPitch by remember(settings) { mutableFloatStateOf(settings.ttsPitch) }
-    var defaultHandsFree by remember(settings) { mutableStateOf(settings.defaultHandsFreeLoop) }
     var sttLanguage by remember(settings) { mutableStateOf(settings.sttLanguageTag) }
     var preferOfflineStt by remember(settings) { mutableStateOf(settings.preferOfflineStt) }
 
@@ -222,15 +219,10 @@ fun GlobalSettingsDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                SettingSwitchRow(
-                    title = "Background Hands-Free Mode",
-                    subtitle = if (backgroundSessionActive) {
-                        "Active — voice stays live while other apps are open (see notification)"
-                    } else {
-                        "Run a microphone foreground service with notification controls"
-                    },
-                    checked = backgroundSessionActive || settings.backgroundHandsFreeEnabled,
-                    onCheckedChange = { enabled -> onToggleBackgroundHandsFree(enabled) }
+                Text(
+                    text = "Background hands-free activates automatically whenever the Talk button is pressed, and auto-stops on silence, 5 min idle, or incoming calls.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 OutlinedButton(
@@ -326,13 +318,6 @@ fun GlobalSettingsDialog(
                         valueRange = 0f..1.5f
                     )
                 }
-
-                SettingSwitchRow(
-                    title = "Default hands-free loop",
-                    subtitle = "Auto-listen after AI finishes speaking on new chats",
-                    checked = defaultHandsFree,
-                    onCheckedChange = { defaultHandsFree = it }
-                )
             }
         },
         confirmButton = {
@@ -350,7 +335,6 @@ fun GlobalSettingsDialog(
                             defaultTemperature = defaultTemp,
                             defaultSpeechRate = defaultSpeechRate,
                             ttsPitch = ttsPitch,
-                            defaultHandsFreeLoop = defaultHandsFree,
                             sttLanguageTag = sttLanguage.trim(),
                             preferOfflineStt = preferOfflineStt
                         )

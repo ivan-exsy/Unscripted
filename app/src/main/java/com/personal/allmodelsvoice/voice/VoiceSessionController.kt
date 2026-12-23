@@ -8,9 +8,8 @@ import com.personal.allmodelsvoice.data.ChatSessionSummary
 import com.personal.allmodelsvoice.data.GlobalSettings
 import com.personal.allmodelsvoice.data.GlobalSettingsStore
 import com.personal.allmodelsvoice.network.AllModelsClient
+import com.personal.allmodelsvoice.network.ApiKeyVerificationResult
 import com.personal.allmodelsvoice.network.ApiMessage
-import com.personal.allmodelsvoice.network.CatalogModel
-import com.personal.allmodelsvoice.network.CreditsData
 import com.personal.allmodelsvoice.network.StreamEvent
 import com.personal.allmodelsvoice.ui.VoicePhase
 import com.personal.allmodelsvoice.ui.VoiceUiState
@@ -33,7 +32,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Application-scoped controller that owns the voice pipeline (STT, streaming SSE LLM,
- * streaming TTS, AudioFocus) so both VoiceSessionService (background foreground service)
+ * streaming TTS, AudioFocus) so both VoiceSessionService (automatic background foreground service)
  * and VoiceChatViewModel (Compose UI) share one live session state.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -45,7 +44,15 @@ class VoiceSessionController(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val audioFocus = VoiceAudioFocusHelper(appContext)
+
+    private val audioFocus = VoiceAudioFocusHelper(appContext) {
+        // Safety: if a phone call or another audio app claims focus, shut off mic listening.
+        if (_uiState.value.isTalkSessionActive) {
+            scope.launch {
+                endTalkSession(notice = "Voice paused: another app or call took audio focus.")
+            }
+        }
+    }
 
     val globalSettings: StateFlow<GlobalSettings> = settingsStore.settings
 
@@ -69,6 +76,7 @@ class VoiceSessionController(
 
     private var streamJob: Job? = null
     private var autoResumeJob: Job? = null
+    private var idleWatchdogJob: Job? = null
     private var lastTurnWasVoice: Boolean = false
     private var consecutiveSilenceRetries: Int = 0
 
@@ -122,20 +130,24 @@ class VoiceSessionController(
         },
         onFinalTranscript = { transcript ->
             consecutiveSilenceRetries = 0
+            resetIdleWatchdog()
             _uiState.update { it.copy(partialTranscript = "") }
             sendUserTurn(transcript, fromVoice = true)
         },
         onSpeechError = { message, isRecoverableSilence ->
-            val shouldQuietRetry = isRecoverableSilence &&
-                _uiState.value.backgroundSessionActive &&
-                activeSession.value?.handsFreeLoop == true &&
-                lastTurnWasVoice &&
-                consecutiveSilenceRetries < MAX_BG_SILENCE_RETRIES
-
-            if (shouldQuietRetry) {
+            val sessionActive = _uiState.value.isTalkSessionActive
+            if (isRecoverableSilence && sessionActive && consecutiveSilenceRetries < MAX_SILENCE_RETRIES) {
+                // Allow 1 gentle retry in case the user paused before speaking, then auto-stop to avoid idle BG listening.
                 consecutiveSilenceRetries++
                 _uiState.update { it.copy(phase = VoicePhase.IDLE, partialTranscript = "") }
-                scheduleAutoListen(delayMs = 1_200L)
+                scheduleAutoListen(delayMs = 900L)
+            } else if (sessionActive) {
+                val reason = if (isRecoverableSilence) {
+                    "Mic turned off automatically after silence."
+                } else {
+                    message
+                }
+                endTalkSession(notice = reason)
             } else {
                 consecutiveSilenceRetries = 0
                 audioFocus.abandonFocus()
@@ -162,22 +174,112 @@ class VoiceSessionController(
         _uiState.update { it.copy(backgroundSessionActive = running) }
     }
 
-    fun setBackgroundHandsFreePreference(enabled: Boolean) {
-        settingsStore.updateSettings(globalSettings.value.copy(backgroundHandsFreeEnabled = enabled))
-        if (!enabled) {
+    /**
+     * Central Talk button toggle:
+     * - Tap 1 (when OFF): Latches into active Hands-Free mode, automatically starts the
+     *   background microphone service (while app is in foreground so switching apps works seamlessly),
+     *   and begins listening.
+     * - Tap 2 (when ON): Turns listening mode, mic, TTS, and background service completely OFF.
+     */
+    fun onTalkButtonToggled(calledFromForegroundUi: Boolean = true) {
+        clearError()
+        if (_uiState.value.isTalkSessionActive) {
+            endTalkSession()
+            return
+        }
+
+        val apiKey = globalSettings.value.apiKey
+        if (apiKey.isBlank()) {
+            _uiState.update {
+                it.copy(errorMessage = "Tap Set Key to connect your AllModels API key first.")
+            }
+            return
+        }
+
+        consecutiveSilenceRetries = 0
+        _uiState.update { it.copy(isTalkSessionActive = true, errorMessage = null) }
+        resetIdleWatchdog()
+
+        // Start microphone foreground service automatically from foreground so switching apps keeps hands-free live.
+        if (calledFromForegroundUi && !_uiState.value.backgroundSessionActive) {
+            VoiceSessionService.start(appContext, startListeningImmediately = false)
+        }
+
+        startListeningNow()
+    }
+
+    /**
+     * Interrupts current AI speech/stream without ending the latched hands-free session:
+     * immediately opens the mic so the user can speak right away.
+     */
+    fun interruptAndListen() {
+        if (!_uiState.value.isTalkSessionActive) {
+            stopAllAudioAndStreams()
+            return
+        }
+        autoResumeJob?.cancel()
+        autoResumeJob = null
+        streamJob?.cancel()
+        streamJob = null
+        ttsManager.stop()
+        consecutiveSilenceRetries = 0
+        resetIdleWatchdog()
+        _uiState.update {
+            it.copy(
+                phase = VoicePhase.IDLE,
+                streamingAssistantText = "",
+                streamingProvider = null
+            )
+        }
+        startListeningNow()
+    }
+
+    /**
+     * Turns hands-free listening mode, mic, TTS, streams, and background service completely OFF.
+     */
+    fun endTalkSession(notice: String? = null) {
+        idleWatchdogJob?.cancel()
+        idleWatchdogJob = null
+        autoResumeJob?.cancel()
+        autoResumeJob = null
+        streamJob?.cancel()
+        streamJob = null
+        consecutiveSilenceRetries = 0
+        speechManager.cancel()
+        ttsManager.stop()
+        audioFocus.abandonFocus()
+        if (_uiState.value.backgroundSessionActive) {
             VoiceSessionService.stop(appContext)
+        }
+        _uiState.update {
+            it.copy(
+                isTalkSessionActive = false,
+                phase = VoicePhase.IDLE,
+                partialTranscript = "",
+                streamingAssistantText = "",
+                streamingProvider = null,
+                rmsLevel = 0f,
+                errorMessage = notice
+            )
         }
     }
 
-    fun startBackgroundSession(startListeningImmediately: Boolean = false) {
-        settingsStore.updateSettings(globalSettings.value.copy(backgroundHandsFreeEnabled = true))
-        VoiceSessionService.start(appContext, startListeningImmediately)
+    fun startListeningFromService() {
+        clearError()
+        consecutiveSilenceRetries = 0
+        _uiState.update { it.copy(isTalkSessionActive = true) }
+        resetIdleWatchdog()
+        startListeningNow()
     }
 
-    fun stopBackgroundSession() {
-        stopAllAudioAndStreams()
-        settingsStore.updateSettings(globalSettings.value.copy(backgroundHandsFreeEnabled = false))
-        VoiceSessionService.stop(appContext)
+    private fun resetIdleWatchdog() {
+        idleWatchdogJob?.cancel()
+        idleWatchdogJob = scope.launch {
+            delay(IDLE_SESSION_TIMEOUT_MS)
+            if (_uiState.value.isTalkSessionActive) {
+                endTalkSession(notice = "Mic turned off after 5 minutes of inactivity.")
+            }
+        }
     }
 
     private fun syncTtsPreferences() {
@@ -251,14 +353,14 @@ class VoiceSessionController(
 
     fun selectChat(chatId: Long) {
         if (chatId == _activeChatId.value) return
-        stopAllAudioAndStreams()
+        endTalkSession()
         settingsStore.setLastActiveChatId(chatId)
         _activeChatId.value = chatId
         _uiState.update { it.copy(errorMessage = null) }
     }
 
     fun startNewChat(customSession: ChatSessionEntity? = null) {
-        stopAllAudioAndStreams()
+        endTalkSession()
         scope.launch {
             if (customSession != null) {
                 val cleanPrompt = customSession.systemPrompt.trim()
@@ -289,7 +391,7 @@ class VoiceSessionController(
     }
 
     fun closeCurrentChat(onAlreadyEmpty: () -> Unit) {
-        stopAllAudioAndStreams()
+        endTalkSession()
         scope.launch {
             val currentId = _activeChatId.value
             val count = if (currentId > 0L) repository.getMessageCount(currentId) else 0
@@ -303,15 +405,10 @@ class VoiceSessionController(
         }
     }
 
-    fun toggleHandsFreeForActiveChat() {
-        val current = activeSession.value ?: return
-        updateActiveChatSettings(current.copy(handsFreeLoop = !current.handsFreeLoop))
-    }
-
     fun deleteChat(chatId: Long) {
         scope.launch {
             if (chatId == _activeChatId.value) {
-                stopAllAudioAndStreams()
+                endTalkSession()
             }
             val nextId = repository.deleteChat(chatId)
             if (chatId == _activeChatId.value) {
@@ -323,7 +420,7 @@ class VoiceSessionController(
     fun clearActiveChatHistory() {
         val id = _activeChatId.value
         if (id <= 0L) return
-        stopAllAudioAndStreams()
+        endTalkSession()
         scope.launch {
             repository.clearChatMessages(id)
         }
@@ -333,16 +430,13 @@ class VoiceSessionController(
         settingsStore.updateSettings(updated)
         ttsManager.setVoiceName(updated.ttsVoiceName)
         ttsManager.setPitch(updated.ttsPitch)
-        if (!updated.backgroundHandsFreeEnabled && _uiState.value.backgroundSessionActive) {
-            VoiceSessionService.stop(appContext)
-        }
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    suspend fun verifyAndSaveApiKey(rawKey: String): com.personal.allmodelsvoice.network.ApiKeyVerificationResult {
+    suspend fun verifyAndSaveApiKey(rawKey: String): ApiKeyVerificationResult {
         val result = apiClient.verifyApiKey(rawKey)
         when (result) {
-            is com.personal.allmodelsvoice.network.ApiKeyVerificationResult.ValidWithBalance -> {
+            is ApiKeyVerificationResult.ValidWithBalance -> {
                 settingsStore.saveApiKey(rawKey)
                 _uiState.update {
                     it.copy(
@@ -352,7 +446,7 @@ class VoiceSessionController(
                     )
                 }
             }
-            is com.personal.allmodelsvoice.network.ApiKeyVerificationResult.ValidZeroBalance -> {
+            is ApiKeyVerificationResult.ValidZeroBalance -> {
                 settingsStore.saveApiKey(rawKey)
                 _uiState.update {
                     it.copy(
@@ -374,7 +468,7 @@ class VoiceSessionController(
     }
 
     fun clearApiKey() {
-        stopAllAudioAndStreams()
+        endTalkSession()
         settingsStore.clearApiKey()
         _uiState.update { it.copy(credits = null, creditsError = null) }
     }
@@ -404,58 +498,8 @@ class VoiceSessionController(
         }
     }
 
-    fun onMicButtonTapped(calledFromForegroundUi: Boolean = true) {
-        clearError()
-        if (calledFromForegroundUi &&
-            globalSettings.value.backgroundHandsFreeEnabled &&
-            !_uiState.value.backgroundSessionActive
-        ) {
-            VoiceSessionService.start(appContext, startListeningImmediately = false)
-        }
-
-        when (_uiState.value.phase) {
-            VoicePhase.IDLE -> {
-                consecutiveSilenceRetries = 0
-                startListeningNow()
-            }
-            VoicePhase.LISTENING -> {
-                speechManager.stopListening()
-                audioFocus.abandonFocus()
-                _uiState.update { it.copy(phase = VoicePhase.IDLE, partialTranscript = "") }
-            }
-            VoicePhase.THINKING, VoicePhase.SPEAKING -> {
-                // Instant barge-in: stop stream + stop TTS, then start listening immediately.
-                stopAllAudioAndStreams()
-                consecutiveSilenceRetries = 0
-                startListeningNow()
-            }
-        }
-    }
-
-    fun startListeningFromService() {
-        clearError()
-        consecutiveSilenceRetries = 0
-        startListeningNow()
-    }
-
     fun stopAllAudioAndStreams() {
-        autoResumeJob?.cancel()
-        autoResumeJob = null
-        streamJob?.cancel()
-        streamJob = null
-        consecutiveSilenceRetries = 0
-        speechManager.cancel()
-        ttsManager.stop()
-        audioFocus.abandonFocus()
-        _uiState.update {
-            it.copy(
-                phase = VoicePhase.IDLE,
-                partialTranscript = "",
-                streamingAssistantText = "",
-                streamingProvider = null,
-                rmsLevel = 0f
-            )
-        }
+        endTalkSession()
     }
 
     fun speakMessage(text: String) {
@@ -511,13 +555,7 @@ class VoiceSessionController(
         val g = globalSettings.value
         val apiKey = g.apiKey
         if (apiKey.isBlank()) {
-            audioFocus.abandonFocus()
-            _uiState.update {
-                it.copy(
-                    phase = VoicePhase.IDLE,
-                    errorMessage = "Open Menu -> Settings to add your AllModels API key."
-                )
-            }
+            endTalkSession(notice = "Tap Set Key to connect your AllModels API key first.")
             return
         }
 
@@ -559,14 +597,7 @@ class VoiceSessionController(
             ).catch { err ->
                 ttsManager.stop()
                 audioFocus.abandonFocus()
-                _uiState.update {
-                    it.copy(
-                        phase = VoicePhase.IDLE,
-                        streamingAssistantText = "",
-                        streamingProvider = null,
-                        errorMessage = err.message ?: "Streaming error"
-                    )
-                }
+                endTalkSession(notice = err.message ?: "Streaming error")
             }.collect { event ->
                 when (event) {
                     is StreamEvent.Token -> {
@@ -618,8 +649,7 @@ class VoiceSessionController(
     }
 
     private fun handleAllSpeechFinished() {
-        val currentSession = activeSession.value
-        val shouldAutoListen = lastTurnWasVoice && (currentSession?.handsFreeLoop == true)
+        val shouldContinueHandsFree = lastTurnWasVoice && _uiState.value.isTalkSessionActive
         _uiState.update {
             if (it.phase == VoicePhase.SPEAKING || it.phase == VoicePhase.THINKING) {
                 it.copy(phase = VoicePhase.IDLE)
@@ -627,7 +657,8 @@ class VoiceSessionController(
                 it
             }
         }
-        if (shouldAutoListen) {
+        if (shouldContinueHandsFree) {
+            resetIdleWatchdog()
             scheduleAutoListen(delayMs = 380L)
         } else {
             audioFocus.abandonFocus()
@@ -638,13 +669,16 @@ class VoiceSessionController(
         autoResumeJob?.cancel()
         autoResumeJob = scope.launch {
             delay(delayMs)
-            if (_uiState.value.phase == VoicePhase.IDLE) {
+            if (_uiState.value.isTalkSessionActive && _uiState.value.phase == VoicePhase.IDLE) {
                 startListeningNow()
             }
         }
     }
 
     companion object {
-        private const val MAX_BG_SILENCE_RETRIES = 1
+        // Safety limit #1: stop mic automatically after 1 gentle retry + 1 silent timeout (~15-20s silence).
+        private const val MAX_SILENCE_RETRIES = 1
+        // Safety limit #2: hard inactivity cutoff (5 minutes without a completed voice turn).
+        private const val IDLE_SESSION_TIMEOUT_MS = 5 * 60 * 1000L
     }
 }

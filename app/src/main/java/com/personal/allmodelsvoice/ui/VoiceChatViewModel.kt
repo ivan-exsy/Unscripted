@@ -20,6 +20,7 @@ enum class VoicePhase {
 }
 
 data class VoiceUiState(
+    val isTalkSessionActive: Boolean = false,
     val phase: VoicePhase = VoicePhase.IDLE,
     val backgroundSessionActive: Boolean = false,
     val partialTranscript: String = "",
@@ -60,7 +61,6 @@ class VoiceChatViewModel(application: Application) : AndroidViewModel(applicatio
     fun startNewChat(customSession: ChatSessionEntity? = null) = controller.startNewChat(customSession)
     fun closeCurrentChat(onAlreadyEmpty: () -> Unit) = controller.closeCurrentChat(onAlreadyEmpty)
     fun updateActiveChatSettings(updated: ChatSessionEntity) = controller.updateActiveChatSettings(updated)
-    fun toggleHandsFreeForActiveChat() = controller.toggleHandsFreeForActiveChat()
     fun deleteChat(chatId: Long) = controller.deleteChat(chatId)
     fun clearActiveChatHistory() = controller.clearActiveChatHistory()
     fun saveGlobalSettings(updated: GlobalSettings) = controller.saveGlobalSettings(updated)
@@ -69,14 +69,9 @@ class VoiceChatViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearApiKey() = controller.clearApiKey()
     fun refreshCredits() = controller.refreshCredits()
 
-    fun startBackgroundSession(startListeningImmediately: Boolean = false) =
-        controller.startBackgroundSession(startListeningImmediately)
-    fun stopBackgroundSession() = controller.stopBackgroundSession()
-    fun setBackgroundHandsFreePreference(enabled: Boolean) =
-        controller.setBackgroundHandsFreePreference(enabled)
-
-    fun onMicButtonTapped() = controller.onMicButtonTapped(calledFromForegroundUi = true)
-    fun stopAllAudioAndStreams() = controller.stopAllAudioAndStreams()
+    fun onTalkButtonToggled() = controller.onTalkButtonToggled(calledFromForegroundUi = true)
+    fun interruptAndListen() = controller.interruptAndListen()
+    fun endTalkSession() = controller.endTalkSession()
     fun speakMessage(text: String) = controller.speakMessage(text)
     fun reportDiagnosticError(message: String) = controller.reportDiagnosticError(message)
     fun clearError() = controller.clearError()

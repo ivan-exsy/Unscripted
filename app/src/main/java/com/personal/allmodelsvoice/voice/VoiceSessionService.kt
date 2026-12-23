@@ -29,8 +29,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
- * Microphone Foreground Service keeping hands-free voice chat active while
- * another app is on screen or the display is locked, with live notification controls.
+ * Automatic Microphone Foreground Service tied directly to the latched Talk session.
+ * Starts automatically when Talk is pressed (so switching to any other app keeps hands-free
+ * active seamlessly) and stops automatically when Talk is turned off or idle timeout triggers.
  */
 class VoiceSessionService : Service() {
 
@@ -51,8 +52,7 @@ class VoiceSessionService : Service() {
         val action = intent?.action ?: ACTION_START
 
         if (action == ACTION_END_SESSION) {
-            controller.stopAllAudioAndStreams()
-            controller.setBackgroundHandsFreePreference(false)
+            controller.endTalkSession()
             stopServiceCleanly()
             return START_NOT_STICKY
         }
@@ -106,17 +106,13 @@ class VoiceSessionService : Service() {
                 }
             }
 
-            ACTION_TOGGLE_MIC -> {
-                refreshWakeLock()
-                controller.onMicButtonTapped(calledFromForegroundUi = false)
-            }
-
             ACTION_INTERRUPT -> {
-                controller.stopAllAudioAndStreams()
+                refreshWakeLock()
+                controller.interruptAndListen()
             }
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -173,7 +169,7 @@ class VoiceSessionService : Service() {
             "Hands-Free Voice Session",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Keeps Unscripted hands-free voice chat active in the background with quick controls."
+            description = "Shows live microphone status while Unscripted hands-free mode is active in the background."
             setShowBadge(false)
             setSound(null, null)
         }
@@ -195,25 +191,18 @@ class VoiceSessionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val toggleMicPending = serviceActionPendingIntent(ACTION_TOGGLE_MIC, 1)
-        val interruptPending = serviceActionPendingIntent(ACTION_INTERRUPT, 2)
-        val endSessionPending = serviceActionPendingIntent(ACTION_END_SESSION, 3)
+        val interruptPending = serviceActionPendingIntent(ACTION_INTERRUPT, 1)
+        val endSessionPending = serviceActionPendingIntent(ACTION_END_SESSION, 2)
 
         val statusText = when (phase) {
-            VoicePhase.IDLE -> "Background hands-free ready — tap Listen"
+            VoicePhase.IDLE -> "Hands-free active (auto-stops on silence)"
             VoicePhase.LISTENING -> if (partialTranscript.isNotBlank()) {
                 "Hearing: \"$partialTranscript\""
             } else {
-                "Listening..."
+                "Listening in hands-free mode..."
             }
             VoicePhase.THINKING -> "Thinking (Fast ZDR)..."
             VoicePhase.SPEAKING -> "Speaking reply..."
-        }
-
-        val primaryLabel = when (phase) {
-            VoicePhase.IDLE -> "Listen"
-            VoicePhase.LISTENING -> "Pause"
-            VoicePhase.THINKING, VoicePhase.SPEAKING -> "Barge-In"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -226,9 +215,8 @@ class VoiceSessionService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openAppPending)
-            .addAction(R.drawable.ic_stat_voice, primaryLabel, toggleMicPending)
-            .addAction(android.R.drawable.ic_media_pause, "Stop", interruptPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "End", endSessionPending)
+            .addAction(R.drawable.ic_stat_voice, "Skip / Listen", interruptPending)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Turn Mic Off", endSessionPending)
             .build()
     }
 
@@ -273,10 +261,9 @@ class VoiceSessionService : Service() {
         private const val CHANNEL_ID = "unscripted_voice_session"
         private const val NOTIFICATION_ID = 4101
         private const val WAKELOCK_TAG = "Unscripted:VoiceSessionWakeLock"
-        private const val WAKELOCK_TIMEOUT_MS = 2 * 60 * 60 * 1000L // 2 hours max per active session
+        private const val WAKELOCK_TIMEOUT_MS = 15 * 60 * 1000L // 15-minute hard WakeLock cap
 
         const val ACTION_START = "com.personal.allmodelsvoice.action.START"
-        const val ACTION_TOGGLE_MIC = "com.personal.allmodelsvoice.action.TOGGLE_MIC"
         const val ACTION_INTERRUPT = "com.personal.allmodelsvoice.action.INTERRUPT"
         const val ACTION_END_SESSION = "com.personal.allmodelsvoice.action.END_SESSION"
         const val EXTRA_START_LISTENING = "extra_start_listening"
@@ -292,9 +279,7 @@ class VoiceSessionService : Service() {
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, VoiceSessionService::class.java).apply {
-                action = ACTION_END_SESSION
-            }
+            val intent = Intent(context, VoiceSessionService::class.java)
             runCatching {
                 context.stopService(intent)
             }

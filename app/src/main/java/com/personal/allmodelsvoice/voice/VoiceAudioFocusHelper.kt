@@ -7,9 +7,13 @@ import android.media.AudioManager
 
 /**
  * Manages transient media audio focus so background navigation/music ducks smoothly
- * while Unscripted listens or speaks on the standard Media stream, and resumes afterward.
+ * while Unscripted listens or speaks on the standard Media stream, and notifies
+ * the controller if another app (e.g. a phone call) permanently takes audio focus.
  */
-class VoiceAudioFocusHelper(context: Context) {
+class VoiceAudioFocusHelper(
+    context: Context,
+    private val onPermanentFocusLoss: () -> Unit = {}
+) {
     private val audioManager =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -23,7 +27,14 @@ class VoiceAudioFocusHelper(context: Context) {
                 .build()
         )
         .setAcceptsDelayedFocusGain(false)
-        .setOnAudioFocusChangeListener { /* Handled gracefully by TTS/STT lifecycle */ }
+        .setOnAudioFocusChangeListener { change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS ||
+                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+            ) {
+                hasFocus = false
+                onPermanentFocusLoss()
+            }
+        }
         .build()
 
     @Volatile
