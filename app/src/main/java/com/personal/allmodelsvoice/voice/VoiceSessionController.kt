@@ -129,9 +129,6 @@ class VoiceSessionController(
     private val speechManager = AndroidSpeechInputManager(
         context = appContext,
         onListeningStateChanged = { listening ->
-            if (listening) {
-                audioFocus.requestFocus()
-            }
             _uiState.update { state ->
                 if (listening) {
                     state.copy(phase = VoicePhase.LISTENING, errorMessage = null)
@@ -638,7 +635,8 @@ class VoiceSessionController(
     private fun startListeningNow() {
         autoResumeJob?.cancel()
         stopAllTts()
-        audioFocus.requestFocus()
+        // Release our playback focus so Android SpeechRecognizer acquires mic focus cleanly.
+        audioFocus.abandonFocus()
         val settings = globalSettings.value
         speechManager.startListening(
             languageTag = settings.sttLanguageTag,

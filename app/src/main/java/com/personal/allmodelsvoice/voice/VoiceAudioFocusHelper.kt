@@ -28,11 +28,21 @@ class VoiceAudioFocusHelper(
         )
         .setAcceptsDelayedFocusGain(false)
         .setOnAudioFocusChangeListener { change ->
-            if (change == AudioManager.AUDIOFOCUS_LOSS ||
-                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-            ) {
-                hasFocus = false
-                onPermanentFocusLoss()
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    hasFocus = false
+                    onPermanentFocusLoss()
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    hasFocus = false
+                    val mode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+                    val isPhoneCall = mode == AudioManager.MODE_RINGTONE ||
+                        mode == AudioManager.MODE_IN_CALL ||
+                        mode == AudioManager.MODE_IN_COMMUNICATION
+                    if (isPhoneCall) {
+                        onPermanentFocusLoss()
+                    }
+                }
             }
         }
         .build()
