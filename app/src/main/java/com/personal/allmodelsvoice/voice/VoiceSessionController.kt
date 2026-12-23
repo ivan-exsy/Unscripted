@@ -92,6 +92,9 @@ class VoiceSessionController(
         onEngineReady = {
             syncTtsPreferences()
             refreshVoices()
+        },
+        onTtsError = { message ->
+            _uiState.update { it.copy(errorMessage = message) }
         }
     )
 
@@ -459,13 +462,27 @@ class VoiceSessionController(
         val g = globalSettings.value
         val rate = activeSession.value?.speechRate ?: g.defaultSpeechRate
         lastTurnWasVoice = false
+        clearError()
+        if (audioFocus.isMediaVolumeMuted()) {
+            _uiState.update {
+                it.copy(errorMessage = "Media volume is muted (0). Press Volume Up to hear speech.")
+            }
+        }
         audioFocus.requestFocus()
         ttsManager.setVoiceName(g.ttsVoiceName)
         ttsManager.setPitch(g.ttsPitch)
         ttsManager.setSpeechRate(rate)
         ttsManager.beginResponseStream()
-        ttsManager.enqueueChunk(SentenceChunker.cleanForSpeech(text))
+
+        val chunker = SentenceChunker()
+        val chunks = chunker.append(text)
+        chunks.forEach { ttsManager.enqueueChunk(it) }
+        chunker.flush()?.let { ttsManager.enqueueChunk(it) }
         ttsManager.markResponseStreamComplete()
+    }
+
+    fun reportDiagnosticError(message: String) {
+        _uiState.update { it.copy(errorMessage = message) }
     }
 
     fun clearError() {

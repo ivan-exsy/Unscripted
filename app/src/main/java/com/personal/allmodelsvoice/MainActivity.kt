@@ -3,6 +3,7 @@ package com.personal.allmodelsvoice
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import com.personal.allmodelsvoice.data.CrashReporter
 import com.personal.allmodelsvoice.ui.VoiceChatScreen
 import com.personal.allmodelsvoice.ui.VoiceChatViewModel
 import com.personal.allmodelsvoice.ui.theme.AllModelsVoiceTheme
@@ -65,6 +67,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        volumeControlStream = AudioManager.STREAM_MUSIC
+
+        CrashReporter.consumeLastCrash(this)?.let { crash ->
+            viewModel.reportDiagnosticError("Previous crash detected:\n$crash")
+        }
 
         setContent {
             AllModelsVoiceTheme {

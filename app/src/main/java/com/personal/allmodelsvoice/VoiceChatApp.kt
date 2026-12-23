@@ -3,6 +3,7 @@ package com.personal.allmodelsvoice
 import android.app.Application
 import com.personal.allmodelsvoice.data.AppDatabase
 import com.personal.allmodelsvoice.data.ChatRepository
+import com.personal.allmodelsvoice.data.CrashReporter
 import com.personal.allmodelsvoice.data.GlobalSettingsStore
 import com.personal.allmodelsvoice.network.AllModelsClient
 import com.personal.allmodelsvoice.voice.VoiceSessionController
@@ -21,6 +22,7 @@ class VoiceChatApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashReporter.install(this)
         settingsStore = GlobalSettingsStore(this)
         database = AppDatabase.getInstance(this)
         chatRepository = ChatRepository(database.chatDao(), settingsStore)

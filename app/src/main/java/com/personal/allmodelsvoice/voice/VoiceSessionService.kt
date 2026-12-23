@@ -146,8 +146,10 @@ class VoiceSessionService : Service() {
                 if (phase != VoicePhase.IDLE) {
                     refreshWakeLock()
                 }
-                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                manager.notify(NOTIFICATION_ID, buildNotification(title, phase, partial))
+                runCatching {
+                    val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    manager.notify(NOTIFICATION_ID, buildNotification(title, phase, partial))
+                }
             }
         }
     }
@@ -155,7 +157,12 @@ class VoiceSessionService : Service() {
     private fun stopServiceCleanly() {
         controller.setBackgroundServiceRunning(false)
         releaseWakeLock()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (isForegroundStarted) {
+            runCatching {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            }
+            isForegroundStarted = false
+        }
         stopSelf()
     }
 

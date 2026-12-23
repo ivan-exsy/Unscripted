@@ -6,8 +6,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 
 /**
- * Manages transient audio focus so background navigation/music ducks smoothly
- * while Unscripted listens or speaks, and resumes cleanly afterward.
+ * Manages transient media audio focus so background navigation/music ducks smoothly
+ * while Unscripted listens or speaks on the standard Media stream, and resumes afterward.
  */
 class VoiceAudioFocusHelper(context: Context) {
     private val audioManager =
@@ -18,7 +18,7 @@ class VoiceAudioFocusHelper(context: Context) {
     )
         .setAudioAttributes(
             AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
         )
@@ -28,6 +28,12 @@ class VoiceAudioFocusHelper(context: Context) {
 
     @Volatile
     private var hasFocus = false
+
+    fun isMediaVolumeMuted(): Boolean {
+        return runCatching {
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+        }.getOrDefault(false)
+    }
 
     fun requestFocus() {
         if (hasFocus) return

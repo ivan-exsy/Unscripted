@@ -78,6 +78,7 @@ class VoiceChatViewModel(application: Application) : AndroidViewModel(applicatio
     fun onMicButtonTapped() = controller.onMicButtonTapped(calledFromForegroundUi = true)
     fun stopAllAudioAndStreams() = controller.stopAllAudioAndStreams()
     fun speakMessage(text: String) = controller.speakMessage(text)
+    fun reportDiagnosticError(message: String) = controller.reportDiagnosticError(message)
     fun clearError() = controller.clearError()
     fun sendTextMessage(text: String) = controller.sendTextMessage(text)
 }
