@@ -40,9 +40,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
@@ -83,8 +85,11 @@ import com.personal.allmodelsvoice.ui.components.ApiKeySetupDialog
 import com.personal.allmodelsvoice.ui.components.ChatSettingsDialog
 import com.personal.allmodelsvoice.ui.components.GlobalSettingsDialog
 import com.personal.allmodelsvoice.ui.components.ModelSelectorDialog
+import com.personal.allmodelsvoice.ui.components.SpeechLanguageDialog
 import com.personal.allmodelsvoice.ui.components.ThreadsDialog
 import com.personal.allmodelsvoice.ui.components.VoicePickerDialog
+import com.personal.allmodelsvoice.voice.LanguageCatalog
+import com.personal.allmodelsvoice.voice.SttEngine
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -114,6 +119,7 @@ fun VoiceChatScreen(
     var showThreadsDialog by remember { mutableStateOf(false) }
     var showModelSelector by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
     var showChatSettings by remember { mutableStateOf(false) }
     var showNewChatSetup by remember { mutableStateOf(false) }
     var showKeyboardInput by remember { mutableStateOf(false) }
@@ -175,6 +181,40 @@ fun VoiceChatScreen(
                     }
                 },
                 actions = {
+                    val isSoniox = globalSettings.sttEngine == SttEngine.ALLMODELS_SONIOX
+                    val langBadge = LanguageCatalog.shortCodeFor(globalSettings.sttLanguageTag)
+                    Surface(
+                        color = if (isSoniox) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                menuExpanded = false
+                                showLanguageDialog = true
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSoniox) Icons.Default.AutoAwesome else Icons.Default.Language,
+                                contentDescription = "Listening language",
+                                tint = if (isSoniox) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = langBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSoniox) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                     IconButton(onClick = {
                         menuExpanded = false
                         onCloseChat()
@@ -463,6 +503,10 @@ fun VoiceChatScreen(
                 viewModel.refreshVoices()
                 showVoicePicker = true
             },
+            onOpenLanguageSettings = {
+                showGlobalSettings = false
+                showLanguageDialog = true
+            },
             onOpenBatterySettings = onOpenBatterySettings,
             onRefreshCredits = { viewModel.refreshCredits() },
             onOpenSystemTtsSettings = onOpenSystemTtsSettings,
@@ -509,6 +553,18 @@ fun VoiceChatScreen(
             onSelectVoice = { voiceName -> viewModel.selectVoice(voiceName) },
             onOpenSystemTtsSettings = onOpenSystemTtsSettings,
             onDismiss = { showVoicePicker = false }
+        )
+    }
+
+    if (showLanguageDialog) {
+        SpeechLanguageDialog(
+            selectedEngine = globalSettings.sttEngine,
+            selectedLanguageTag = globalSettings.sttLanguageTag,
+            allowedLanguagesCsv = globalSettings.sttAllowedLanguages,
+            hasApiKey = globalSettings.apiKey.isNotBlank(),
+            onSelectEngine = { engine -> viewModel.selectSttEngine(engine) },
+            onSelectLanguage = { tag -> viewModel.selectSttLanguage(tag) },
+            onDismiss = { showLanguageDialog = false }
         )
     }
 }

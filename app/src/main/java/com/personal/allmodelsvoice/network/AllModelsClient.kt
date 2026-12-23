@@ -18,6 +18,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -525,6 +527,76 @@ class AllModelsClient(
         })
     }
 
+    /**
+     * Builds the native AllModels realtime STT WebSocket URL (GET /v1/stt).
+     * Omit `languageIsoCode` (pass null) for automatic 60+ language detection & code-switching.
+     */
+    fun buildRealtimeSttUrl(
+        modelId: String,
+        languageIsoCode: String? = null,
+        silenceDurationMs: Int = 900
+    ): String {
+        val trimmedBase = baseUrl.trimEnd('/')
+        val rootBase = if (trimmedBase.endsWith("/oai")) {
+            trimmedBase.removeSuffix("/oai")
+        } else {
+            trimmedBase
+        }
+        val builder = "$rootBase/v1/stt".toHttpUrlOrNull()?.newBuilder()
+            ?: throw IllegalArgumentException("Invalid AllModels STT base URL")
+        builder
+            .addQueryParameter("model", modelId.trim())
+            .addQueryParameter("audio_format", "pcm_16000")
+            .addQueryParameter("commit_strategy", "auto")
+            .addQueryParameter("turn_detection", "acoustic")
+            .addQueryParameter("silence_duration_ms", silenceDurationMs.coerceIn(300, 3000).toString())
+        languageIsoCode?.trim()?.takeIf { it.isNotEmpty() }?.let { lang ->
+            builder.addQueryParameter("language", lang)
+        }
+        return builder.build().toString()
+    }
+
+    /**
+     * Opens a live WebSocket to AllModels /v1/stt for streaming 16kHz mono PCM speech recognition.
+     * Enforces official HTTPS/WSS host pinning before attaching the Bearer API key.
+     */
+    fun openRealtimeSttWebSocket(
+        apiKey: String,
+        modelId: String,
+        languageIsoCode: String? = null,
+        listener: WebSocketListener
+    ): Result<WebSocket> {
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isEmpty()) {
+            return Result.failure(
+                AllModelsApiException(401, "Connect your AllModels API key first to use $modelId.")
+            )
+        }
+        val url = runCatching {
+            buildRealtimeSttUrl(modelId = modelId, languageIsoCode = languageIsoCode)
+        }.getOrElse { return Result.failure(it) }
+
+        if (!isAuthorizedDestination(url)) {
+            return Result.failure(
+                AllModelsApiException(0, "Blocked: API key can only be sent over HTTPS/WSS to ${AllModelsDefaults.OFFICIAL_API_HOST}.")
+            )
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $cleanKey")
+            .build()
+
+        val wsClient = okHttpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+
+        return runCatching {
+            wsClient.newWebSocket(request, listener)
+        }
+    }
+
     internal fun isAuthorizedDestination(url: String): Boolean {
         if (!enforceOfficialHost) return true
         val parsed = url.toHttpUrlOrNull() ?: return false
@@ -539,7 +611,7 @@ class AllModelsClient(
 
         val friendly = when {
             apiCode == "provider_not_allowed" ->
-                "Blocked by your AllModels Guardrail (provider_not_allowed). Allow required providers (e.g. hopper/lyber/nodecode or fish) on this key."
+                "Blocked by your AllModels Guardrail (provider_not_allowed). Allow required providers (e.g. hopper/lyber/nodecode, fish, or soniox) on this key."
             apiCode == "tenant_disabled" ->
                 "This AllModels account or key is disabled."
             apiCode == "invalid_api_key" || statusCode == 401 ->

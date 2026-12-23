@@ -9,6 +9,7 @@ import com.personal.allmodelsvoice.data.ChatSessionSummary
 import com.personal.allmodelsvoice.data.GlobalSettings
 import com.personal.allmodelsvoice.network.CatalogModel
 import com.personal.allmodelsvoice.network.CreditsData
+import com.personal.allmodelsvoice.voice.SttEngine
 import com.personal.allmodelsvoice.voice.TtsVoiceOption
 import kotlinx.coroutines.flow.StateFlow
 
@@ -52,6 +53,8 @@ class VoiceChatViewModel(application: Application) : AndroidViewModel(applicatio
     fun previewVoice(voiceName: String, rate: Float? = null, pitch: Float? = null) =
         controller.previewVoice(voiceName, rate, pitch)
     fun selectVoice(voiceName: String) = controller.selectVoice(voiceName)
+    fun selectSttEngine(engine: SttEngine) = controller.selectSttEngine(engine)
+    fun selectSttLanguage(languageTag: String) = controller.selectSttLanguage(languageTag)
 
     fun loadAvailableModels(forceRefresh: Boolean = false) = controller.loadAvailableModels(forceRefresh)
     fun applyModelSelection(modelId: String, applyToCurrentChat: Boolean, setAsDefault: Boolean) =

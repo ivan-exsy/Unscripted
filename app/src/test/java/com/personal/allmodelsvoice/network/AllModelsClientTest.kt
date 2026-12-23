@@ -284,4 +284,39 @@ class AllModelsClientTest {
         assertEquals("fish/s3-pro", parsed?.modelId)
         assertEquals("9a9cf47702da476aa4629e2506d4a857", parsed?.voiceId)
     }
+
+    @Test
+    fun buildRealtimeSttUrlOmitsLanguageForAutoAndIncludesWhenLocked() {
+        val autoUrl = client.buildRealtimeSttUrl(
+            modelId = "soniox/stt-rt-v6",
+            languageIsoCode = null
+        )
+        assertTrue(autoUrl.contains("/v1/stt?"))
+        assertTrue(autoUrl.contains("model=soniox%2Fstt-rt-v6"))
+        assertTrue(autoUrl.contains("audio_format=pcm_16000"))
+        assertTrue(autoUrl.contains("commit_strategy=auto"))
+        assertTrue(autoUrl.contains("turn_detection=acoustic"))
+        assertFalse(autoUrl.contains("language="))
+
+        val lockedUrl = client.buildRealtimeSttUrl(
+            modelId = "soniox/stt-rt-v6",
+            languageIsoCode = "ru"
+        )
+        assertTrue(lockedUrl.contains("language=ru"))
+    }
+
+    @Test
+    fun languageCatalogAndPcmRmsBehavePredictably() {
+        assertEquals("Auto", com.personal.allmodelsvoice.voice.LanguageCatalog.shortCodeFor(""))
+        assertEquals("RU", com.personal.allmodelsvoice.voice.LanguageCatalog.shortCodeFor("ru-RU"))
+        assertEquals("es", com.personal.allmodelsvoice.voice.LanguageCatalog.toIso639CodeOrNull("es-ES"))
+        assertEquals(null, com.personal.allmodelsvoice.voice.LanguageCatalog.toIso639CodeOrNull(""))
+
+        val silence = ByteArray(320)
+        assertEquals(0f, com.personal.allmodelsvoice.voice.AllModelsCloudSttManager.computePcm16NormalizedRms(silence, silence.size), 0.001f)
+
+        val loud = ByteArray(4) { i -> if (i % 2 == 1) 0x40 else 0x00 } // sample = 16384 (~0.5 amplitude)
+        val loudRms = com.personal.allmodelsvoice.voice.AllModelsCloudSttManager.computePcm16NormalizedRms(loud, loud.size)
+        assertTrue(loudRms > 0.8f)
+    }
 }

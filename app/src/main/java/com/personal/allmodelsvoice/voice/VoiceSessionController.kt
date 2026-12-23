@@ -128,56 +128,72 @@ class VoiceSessionController(
 
     private val speechManager = AndroidSpeechInputManager(
         context = appContext,
-        onListeningStateChanged = { listening ->
-            _uiState.update { state ->
-                if (listening) {
-                    state.copy(phase = VoicePhase.LISTENING, errorMessage = null)
-                } else if (state.phase == VoicePhase.LISTENING) {
-                    state.copy(phase = VoicePhase.IDLE, partialTranscript = "")
-                } else {
-                    state
-                }
-            }
-        },
-        onAudioLevelChanged = { rms ->
-            _uiState.update { it.copy(rmsLevel = rms) }
-        },
-        onPartialTranscript = { partial ->
-            _uiState.update { it.copy(partialTranscript = partial) }
-        },
-        onFinalTranscript = { transcript ->
-            consecutiveSilenceRetries = 0
-            resetIdleWatchdog()
-            _uiState.update { it.copy(partialTranscript = "") }
-            sendUserTurn(transcript, fromVoice = true)
-        },
+        onListeningStateChanged = { listening -> handleSttListeningStateChanged(listening) },
+        onAudioLevelChanged = { rms -> _uiState.update { it.copy(rmsLevel = rms) } },
+        onPartialTranscript = { partial -> _uiState.update { it.copy(partialTranscript = partial) } },
+        onFinalTranscript = { transcript -> handleSttFinalTranscript(transcript) },
         onSpeechError = { message, isRecoverableSilence ->
-            val sessionActive = _uiState.value.isTalkSessionActive
-            if (isRecoverableSilence && sessionActive && consecutiveSilenceRetries < MAX_SILENCE_RETRIES) {
-                // Allow 1 gentle retry in case the user paused before speaking, then auto-stop to avoid idle BG listening.
-                consecutiveSilenceRetries++
-                _uiState.update { it.copy(phase = VoicePhase.IDLE, partialTranscript = "") }
-                scheduleAutoListen(delayMs = 900L)
-            } else if (sessionActive) {
-                val reason = if (isRecoverableSilence) {
-                    "Mic turned off automatically after silence."
-                } else {
-                    message
-                }
-                endTalkSession(notice = reason)
-            } else {
-                consecutiveSilenceRetries = 0
-                audioFocus.abandonFocus()
-                _uiState.update { state ->
-                    state.copy(
-                        phase = VoicePhase.IDLE,
-                        partialTranscript = "",
-                        errorMessage = if (isRecoverableSilence) null else message
-                    )
-                }
-            }
+            handleSttError(message, isRecoverableSilence)
         }
     )
+
+    private val cloudSttManager = AllModelsCloudSttManager(
+        context = appContext,
+        apiClient = apiClient,
+        onListeningStateChanged = { listening -> handleSttListeningStateChanged(listening) },
+        onAudioLevelChanged = { rms -> _uiState.update { it.copy(rmsLevel = rms) } },
+        onPartialTranscript = { partial -> _uiState.update { it.copy(partialTranscript = partial) } },
+        onFinalTranscript = { transcript -> handleSttFinalTranscript(transcript) },
+        onSpeechError = { message, isRecoverableSilence ->
+            handleSttError(message, isRecoverableSilence)
+        }
+    )
+
+    private fun handleSttListeningStateChanged(listening: Boolean) {
+        _uiState.update { state ->
+            if (listening) {
+                state.copy(phase = VoicePhase.LISTENING, errorMessage = null)
+            } else if (state.phase == VoicePhase.LISTENING) {
+                state.copy(phase = VoicePhase.IDLE, partialTranscript = "")
+            } else {
+                state
+            }
+        }
+    }
+
+    private fun handleSttFinalTranscript(transcript: String) {
+        consecutiveSilenceRetries = 0
+        resetIdleWatchdog()
+        _uiState.update { it.copy(partialTranscript = "") }
+        sendUserTurn(transcript, fromVoice = true)
+    }
+
+    private fun handleSttError(message: String, isRecoverableSilence: Boolean) {
+        val sessionActive = _uiState.value.isTalkSessionActive
+        if (isRecoverableSilence && sessionActive && consecutiveSilenceRetries < MAX_SILENCE_RETRIES) {
+            // Allow 1 gentle retry in case the user paused before speaking, then auto-stop to avoid idle BG listening.
+            consecutiveSilenceRetries++
+            _uiState.update { it.copy(phase = VoicePhase.IDLE, partialTranscript = "") }
+            scheduleAutoListen(delayMs = 900L)
+        } else if (sessionActive) {
+            val reason = if (isRecoverableSilence) {
+                "Mic turned off automatically after silence."
+            } else {
+                message
+            }
+            endTalkSession(notice = reason)
+        } else {
+            consecutiveSilenceRetries = 0
+            audioFocus.abandonFocus()
+            _uiState.update { state ->
+                state.copy(
+                    phase = VoicePhase.IDLE,
+                    partialTranscript = "",
+                    errorMessage = if (isRecoverableSilence) null else message
+                )
+            }
+        }
+    }
 
     init {
         scope.launch {
@@ -191,6 +207,11 @@ class VoiceSessionController(
     private fun stopAllTts() {
         ttsManager.stop()
         cloudTtsPlayer.stop()
+    }
+
+    private fun stopAllStt() {
+        speechManager.cancel()
+        cloudSttManager.cancel()
     }
 
     fun setBackgroundServiceRunning(running: Boolean) {
@@ -268,7 +289,7 @@ class VoiceSessionController(
         streamJob?.cancel()
         streamJob = null
         consecutiveSilenceRetries = 0
-        speechManager.cancel()
+        stopAllStt()
         stopAllTts()
         audioFocus.abandonFocus()
         if (_uiState.value.backgroundSessionActive) {
@@ -632,16 +653,49 @@ class VoiceSessionController(
         sendUserTurn(trimmed, fromVoice = false)
     }
 
+    fun selectSttEngine(engine: SttEngine) {
+        val current = globalSettings.value
+        if (current.sttEngine == engine) return
+        val wasListening = _uiState.value.phase == VoicePhase.LISTENING
+        settingsStore.updateSettings(current.copy(sttEngine = engine))
+        if (wasListening && _uiState.value.isTalkSessionActive) {
+            stopAllStt()
+            startListeningNow()
+        }
+    }
+
+    fun selectSttLanguage(languageTag: String) {
+        val clean = LanguageCatalog.normalizeTag(languageTag)
+        val current = globalSettings.value
+        val wasListening = _uiState.value.phase == VoicePhase.LISTENING
+        settingsStore.updateSettings(current.copy(sttLanguageTag = clean))
+        if (wasListening && _uiState.value.isTalkSessionActive) {
+            stopAllStt()
+            startListeningNow()
+        }
+    }
+
     private fun startListeningNow() {
         autoResumeJob?.cancel()
         stopAllTts()
-        // Release our playback focus so Android SpeechRecognizer acquires mic focus cleanly.
+        stopAllStt()
+        // Release our playback focus so mic input acquires audio focus cleanly.
         audioFocus.abandonFocus()
         val settings = globalSettings.value
-        speechManager.startListening(
-            languageTag = settings.sttLanguageTag,
-            preferOffline = settings.preferOfflineStt
-        )
+        val cloudModelId = settings.sttEngine.cloudModelId
+        if (cloudModelId != null && settings.apiKey.isNotBlank()) {
+            cloudSttManager.startListening(
+                apiKey = settings.apiKey,
+                modelId = cloudModelId,
+                languageTag = settings.sttLanguageTag
+            )
+        } else {
+            speechManager.startListening(
+                languageTag = settings.sttLanguageTag,
+                allowedLanguages = LanguageCatalog.resolveAllowedLanguages(settings.sttAllowedLanguages),
+                preferOffline = settings.preferOfflineStt
+            )
+        }
     }
 
     private fun sendUserTurn(userText: String, fromVoice: Boolean) {

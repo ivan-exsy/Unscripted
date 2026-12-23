@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Tune
@@ -54,6 +55,7 @@ import com.personal.allmodelsvoice.network.CreditsData
 import com.personal.allmodelsvoice.network.ReasoningEffort
 import com.personal.allmodelsvoice.network.RoutingPreset
 import com.personal.allmodelsvoice.voice.CloudVoiceCatalog
+import com.personal.allmodelsvoice.voice.LanguageCatalog
 import com.personal.allmodelsvoice.voice.TtsVoiceOption
 import java.util.Locale
 
@@ -73,6 +75,7 @@ fun GlobalSettingsDialog(
     onOpenBilling: () -> Unit,
     onOpenModelSelector: () -> Unit,
     onOpenVoicePicker: () -> Unit,
+    onOpenLanguageSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onRefreshCredits: () -> Unit,
     onOpenSystemTtsSettings: () -> Unit,
@@ -89,6 +92,7 @@ fun GlobalSettingsDialog(
     var defaultSpeechRate by remember(settings) { mutableFloatStateOf(settings.defaultSpeechRate) }
     var ttsPitch by remember(settings) { mutableFloatStateOf(settings.ttsPitch) }
     var sttLanguage by remember(settings) { mutableStateOf(settings.sttLanguageTag) }
+    var sttAllowedLanguages by remember(settings) { mutableStateOf(settings.sttAllowedLanguages) }
     var preferOfflineStt by remember(settings) { mutableStateOf(settings.preferOfflineStt) }
 
     AlertDialog(
@@ -113,6 +117,16 @@ fun GlobalSettingsDialog(
                     ),
                     trailingIcon = Icons.Default.ChevronRight,
                     onClick = onOpenVoicePicker
+                )
+
+                val langLabel = if (settings.sttLanguageTag.isBlank()) "Auto (Multilingual)"
+                else LanguageCatalog.normalizeTag(settings.sttLanguageTag)
+                SettingsActionCard(
+                    icon = Icons.Default.Language,
+                    title = "Listening Language & STT",
+                    subtitle = "${settings.sttEngine.shortLabel} • $langLabel",
+                    trailingIcon = Icons.Default.ChevronRight,
+                    onClick = onOpenLanguageSettings
                 )
 
                 SettingsActionCard(
@@ -220,8 +234,17 @@ fun GlobalSettingsDialog(
                 OutlinedTextField(
                     value = sttLanguage,
                     onValueChange = { sttLanguage = it },
-                    label = { Text("Speech Recognition Language (optional)") },
-                    placeholder = { Text("Blank = device default (e.g. en-US)") },
+                    label = { Text("Locked Listening Language (optional)") },
+                    placeholder = { Text("Blank = Auto Multilingual (or e.g. en-US, ru-RU)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = sttAllowedLanguages,
+                    onValueChange = { sttAllowedLanguages = it },
+                    label = { Text("Android 14+ Auto-Switch Languages") },
+                    placeholder = { Text("Blank = phone System Languages (e.g. en-US, ru-RU)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -241,7 +264,7 @@ fun GlobalSettingsDialog(
 
                 SettingSwitchRow(
                     title = "Prefer offline speech recognition",
-                    subtitle = "Use downloaded on-device Android speech pack when available",
+                    subtitle = "Use downloaded on-device Android speech pack when available (Free STT)",
                     checked = preferOfflineStt,
                     onCheckedChange = { preferOfflineStt = it }
                 )
@@ -343,6 +366,7 @@ fun GlobalSettingsDialog(
                             defaultSpeechRate = defaultSpeechRate,
                             ttsPitch = ttsPitch,
                             sttLanguageTag = sttLanguage.trim(),
+                            sttAllowedLanguages = sttAllowedLanguages.trim(),
                             preferOfflineStt = preferOfflineStt
                         )
                     )

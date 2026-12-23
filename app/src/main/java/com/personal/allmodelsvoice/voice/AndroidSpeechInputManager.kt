@@ -34,7 +34,11 @@ class AndroidSpeechInputManager(
         return standard || onDevice
     }
 
-    fun startListening(languageTag: String = "", preferOffline: Boolean = false) {
+    fun startListening(
+        languageTag: String = "",
+        allowedLanguages: List<String> = emptyList(),
+        preferOffline: Boolean = false
+    ) {
         mainHandler.post {
             try {
                 if (!isAvailable()) {
@@ -129,6 +133,17 @@ class AndroidSpeechInputManager(
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
 
+                val cleanLockedLang = LanguageCatalog.normalizeTag(languageTag)
+                val resolvedAllowed = allowedLanguages
+                    .map { LanguageCatalog.normalizeTag(it) }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .ifEmpty { LanguageCatalog.getDevicePreferredLanguages() }
+
+                val primaryLang = cleanLockedLang.ifEmpty {
+                    resolvedAllowed.firstOrNull() ?: Locale.getDefault().toLanguageTag()
+                }
+
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -137,8 +152,28 @@ class AndroidSpeechInputManager(
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    val lang = languageTag.trim().ifEmpty { Locale.getDefault().toLanguageTag() }
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, primaryLang)
+                    if (cleanLockedLang.isNotEmpty()) {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, cleanLockedLang)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        // Android 14+ native multilingual detection & automatic language switching
+                        putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                        putExtra(
+                            RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
+                            RecognizerIntent.LANGUAGE_SWITCH_BALANCED
+                        )
+                        if (resolvedAllowed.size >= 2) {
+                            val allowedArrayList = ArrayList(resolvedAllowed)
+                            putStringArrayListExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                                allowedArrayList
+                            )
+                            putStringArrayListExtra(
+                                RecognizerIntent.EXTRA_LANGUAGE_SWITCH_ALLOWED_LANGUAGES,
+                                allowedArrayList
+                            )
+                        }
+                    }
                     if (preferOffline) {
                         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     }

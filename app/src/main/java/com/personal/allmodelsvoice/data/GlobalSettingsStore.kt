@@ -7,6 +7,7 @@ import androidx.security.crypto.MasterKey
 import com.personal.allmodelsvoice.network.AllModelsClient
 import com.personal.allmodelsvoice.network.AllModelsDefaults
 import com.personal.allmodelsvoice.network.RoutingPreset
+import com.personal.allmodelsvoice.voice.SttEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,7 +29,9 @@ data class GlobalSettings(
     val ttsPitch: Float = AllModelsDefaults.DEFAULT_SPEECH_PITCH,
     val defaultHandsFreeLoop: Boolean = true,
     val backgroundHandsFreeEnabled: Boolean = false,
+    val sttEngine: SttEngine = SttEngine.ANDROID_FREE,
     val sttLanguageTag: String = "",
+    val sttAllowedLanguages: String = "",
     val preferOfflineStt: Boolean = false
 ) {
     fun toNewChatSession(title: String = "New Chat"): ChatSessionEntity {
@@ -120,7 +123,9 @@ class GlobalSettingsStore(context: Context) {
             .putFloat(KEY_TTS_PITCH, updated.ttsPitch)
             .putBoolean(KEY_DEFAULT_HANDS_FREE, updated.defaultHandsFreeLoop)
             .putBoolean(KEY_BG_HANDS_FREE, updated.backgroundHandsFreeEnabled)
+            .putString(KEY_STT_ENGINE, updated.sttEngine.id)
             .putString(KEY_STT_LANGUAGE, updated.sttLanguageTag.trim())
+            .putString(KEY_STT_ALLOWED_LANGUAGES, updated.sttAllowedLanguages.trim())
             .putBoolean(KEY_PREFER_OFFLINE_STT, updated.preferOfflineStt)
             .apply()
 
@@ -165,7 +170,9 @@ class GlobalSettingsStore(context: Context) {
             ttsPitch = prefs.getFloat(KEY_TTS_PITCH, AllModelsDefaults.DEFAULT_SPEECH_PITCH),
             defaultHandsFreeLoop = prefs.getBoolean(KEY_DEFAULT_HANDS_FREE, true),
             backgroundHandsFreeEnabled = prefs.getBoolean(KEY_BG_HANDS_FREE, false),
+            sttEngine = SttEngine.fromId(prefs.getString(KEY_STT_ENGINE, SttEngine.ANDROID_FREE.id)),
             sttLanguageTag = prefs.getString(KEY_STT_LANGUAGE, "").orEmpty(),
+            sttAllowedLanguages = prefs.getString(KEY_STT_ALLOWED_LANGUAGES, "").orEmpty(),
             preferOfflineStt = prefs.getBoolean(KEY_PREFER_OFFLINE_STT, false)
         )
     }
@@ -211,7 +218,9 @@ class GlobalSettingsStore(context: Context) {
         private const val KEY_TTS_PITCH = "tts_pitch"
         private const val KEY_DEFAULT_HANDS_FREE = "default_hands_free"
         private const val KEY_BG_HANDS_FREE = "bg_hands_free_enabled"
+        private const val KEY_STT_ENGINE = "stt_engine"
         private const val KEY_STT_LANGUAGE = "stt_language"
+        private const val KEY_STT_ALLOWED_LANGUAGES = "stt_allowed_languages"
         private const val KEY_PREFER_OFFLINE_STT = "prefer_offline_stt"
     }
 }
