@@ -100,7 +100,7 @@ class VoiceSessionController(
 
     private val speechManager = AndroidSpeechInputManager(
         context = appContext,
-        onListeningChanged = { listening ->
+        onListeningStateChanged = { listening ->
             if (listening) {
                 audioFocus.requestFocus()
             }
@@ -114,7 +114,7 @@ class VoiceSessionController(
                 }
             }
         },
-        onRmsChanged = { rms ->
+        onAudioLevelChanged = { rms ->
             _uiState.update { it.copy(rmsLevel = rms) }
         },
         onPartialTranscript = { partial ->
@@ -125,7 +125,7 @@ class VoiceSessionController(
             _uiState.update { it.copy(partialTranscript = "") }
             sendUserTurn(transcript, fromVoice = true)
         },
-        onError = { message, isRecoverableSilence ->
+        onSpeechError = { message, isRecoverableSilence ->
             val shouldQuietRetry = isRecoverableSilence &&
                 _uiState.value.backgroundSessionActive &&
                 activeSession.value?.handsFreeLoop == true &&

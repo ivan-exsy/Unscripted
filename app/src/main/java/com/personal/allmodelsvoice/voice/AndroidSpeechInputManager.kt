@@ -13,11 +13,11 @@ import java.util.Locale
 
 class AndroidSpeechInputManager(
     context: Context,
-    private val onListeningChanged: (Boolean) -> Unit,
-    private val onRmsChanged: (Float) -> Unit,
+    private val onListeningStateChanged: (Boolean) -> Unit,
+    private val onAudioLevelChanged: (Float) -> Unit,
     private val onPartialTranscript: (String) -> Unit,
     private val onFinalTranscript: (String) -> Unit,
-    private val onError: (String, Boolean) -> Unit // (message, isRecoverableSilence)
+    private val onSpeechError: (String, Boolean) -> Unit // (message, isRecoverableSilence)
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -38,8 +38,8 @@ class AndroidSpeechInputManager(
         mainHandler.post {
             try {
                 if (!isAvailable()) {
-                    onListeningChanged(false)
-                    onError(
+                    onListeningStateChanged(false)
+                    onSpeechError(
                         "No Android Speech Recognition service is available on this device. Install/enable Google Speech Services or use Type.",
                         false
                     )
@@ -51,8 +51,8 @@ class AndroidSpeechInputManager(
 
                 val sr = createBestRecognizer(preferOffline)
                 if (sr == null) {
-                    onListeningChanged(false)
-                    onError(
+                    onListeningStateChanged(false)
+                    onSpeechError(
                         "Could not initialize Android SpeechRecognizer. Check default voice input in Android Settings.",
                         false
                     )
@@ -62,25 +62,25 @@ class AndroidSpeechInputManager(
                 recognizer = sr
                 sr.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
-                        onListeningChanged(true)
+                        onListeningStateChanged(true)
                     }
 
                     override fun onBeginningOfSpeech() = Unit
 
                     override fun onRmsChanged(rmsdB: Float) {
                         val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                        onRmsChanged(normalized)
+                        onAudioLevelChanged(normalized)
                     }
 
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                     override fun onEndOfSpeech() {
-                        onRmsChanged(0f)
+                        onAudioLevelChanged(0f)
                     }
 
                     override fun onError(error: Int) {
-                        onListeningChanged(false)
-                        onRmsChanged(0f)
+                        onListeningStateChanged(false)
+                        onAudioLevelChanged(0f)
                         if (manualStopRequested) return
 
                         val isSilence = error == SpeechRecognizer.ERROR_NO_MATCH ||
@@ -97,12 +97,12 @@ class AndroidSpeechInputManager(
                             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected."
                             else -> "Speech recognition error (code $error)."
                         }
-                        onError(message, isSilence)
+                        onSpeechError(message, isSilence)
                     }
 
                     override fun onResults(results: Bundle?) {
-                        onListeningChanged(false)
-                        onRmsChanged(0f)
+                        onListeningStateChanged(false)
+                        onAudioLevelChanged(0f)
                         val transcript = results
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
@@ -111,7 +111,7 @@ class AndroidSpeechInputManager(
                         if (transcript.isNotEmpty()) {
                             onFinalTranscript(transcript)
                         } else if (!manualStopRequested) {
-                            onError("Didn't catch that. Tap mic to speak again.", true)
+                            onSpeechError("Didn't catch that. Tap mic to speak again.", true)
                         }
                     }
 
@@ -144,14 +144,13 @@ class AndroidSpeechInputManager(
                     }
                 }
 
-                // Mark listening immediately so UI responds even before onReadyForSpeech callback.
-                onListeningChanged(true)
+                onListeningStateChanged(true)
                 sr.startListening(intent)
             } catch (t: Throwable) {
                 destroyInternal()
-                onListeningChanged(false)
-                onRmsChanged(0f)
-                onError(
+                onListeningStateChanged(false)
+                onAudioLevelChanged(0f)
+                onSpeechError(
                     "Voice input error (${t.javaClass.simpleName}): ${t.message ?: "unable to start microphone"}",
                     false
                 )
@@ -190,8 +189,8 @@ class AndroidSpeechInputManager(
         mainHandler.post {
             manualStopRequested = true
             runCatching { recognizer?.stopListening() }
-            onListeningChanged(false)
-            onRmsChanged(0f)
+            onListeningStateChanged(false)
+            onAudioLevelChanged(0f)
         }
     }
 
@@ -199,8 +198,8 @@ class AndroidSpeechInputManager(
         mainHandler.post {
             manualStopRequested = true
             destroyInternal()
-            onListeningChanged(false)
-            onRmsChanged(0f)
+            onListeningStateChanged(false)
+            onAudioLevelChanged(0f)
         }
     }
 
