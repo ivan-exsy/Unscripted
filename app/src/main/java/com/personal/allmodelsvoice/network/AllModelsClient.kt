@@ -4,7 +4,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Call
@@ -360,6 +363,168 @@ class AllModelsClient(
         }
     }
 
+    fun buildSpeechRequest(
+        modelId: String,
+        voiceId: String,
+        text: String,
+        speed: Float = 1.0f
+    ): SpeechSynthesisRequest = SpeechSynthesisRequest(
+        model = modelId.trim(),
+        voice = voiceId.trim(),
+        input = text.trim(),
+        responseFormat = "mp3",
+        speed = speed.coerceIn(0.5f, 2.0f).toDouble()
+    )
+
+    /**
+     * Synthesizes speech via AllModels OpenAI-compatible audio endpoint (POST /oai/audio/speech).
+     * Uses cancellable OkHttp callbacks so Skip / Turn Mic Off aborts in-flight audio fetches immediately.
+     * Note: Never sends `instructions` (Fish models reject `instructions` with HTTP 422).
+     */
+    suspend fun synthesizeSpeech(
+        apiKey: String,
+        modelId: String,
+        voiceId: String,
+        text: String,
+        speed: Float = 1.0f
+    ): Result<ByteArray> {
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isEmpty()) {
+            return Result.failure(
+                AllModelsApiException(401, "Connect your AllModels API key first to use $modelId.")
+            )
+        }
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Speech input text is empty."))
+        }
+
+        val endpointUrl = "${baseUrl.trimEnd('/')}/audio/speech"
+        if (!isAuthorizedDestination(endpointUrl)) {
+            return Result.failure(
+                AllModelsApiException(0, "Blocked: API key can only be sent over HTTPS to ${AllModelsDefaults.OFFICIAL_API_HOST}.")
+            )
+        }
+
+        val payload = buildSpeechRequest(
+            modelId = modelId,
+            voiceId = voiceId,
+            text = cleanText,
+            speed = speed
+        )
+        val payloadJson = json.encodeToString(payload)
+        val request = Request.Builder()
+            .url(endpointUrl)
+            .header("Authorization", "Bearer $cleanKey")
+            .header("Content-Type", "application/json")
+            .header("Accept", "audio/mpeg")
+            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return runCatching {
+            executeCancellableBytes(request, parseApiErrors = true)
+        }
+    }
+
+    /**
+     * Public voice directory lookup (GET /v1/voices) for a given AllModels TTS model (no API key needed).
+     */
+    suspend fun fetchOfficialVoices(
+        modelId: String,
+        language: String = "en",
+        pageSize: Int = 25
+    ): Result<List<AllModelsVoiceEntry>> = withContext(Dispatchers.IO) {
+        val trimmedBase = baseUrl.trimEnd('/')
+        val rootBase = if (trimmedBase.endsWith("/oai")) {
+            trimmedBase.removeSuffix("/oai")
+        } else {
+            trimmedBase
+        }
+        val voicesUrl = "$rootBase/v1/voices".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("model", modelId)
+            ?.addQueryParameter("language", language)
+            ?.addQueryParameter("category", "official")
+            ?.addQueryParameter("page_size", pageSize.toString())
+            ?.build()
+            ?: return@withContext Result.failure(IllegalArgumentException("Invalid voices URL"))
+
+        val request = Request.Builder()
+            .url(voicesUrl)
+            .get()
+            .build()
+
+        runCatching {
+            okHttpClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw parseApiException(resp.code, body)
+                }
+                json.decodeFromString<AllModelsVoicesResponse>(body).voices
+            }
+        }
+    }
+
+    /**
+     * Fetches a public HTTPS audio sample URL (no Authorization header sent).
+     */
+    suspend fun fetchPublicAudioSample(sampleUrl: String): Result<ByteArray> {
+        val parsed = sampleUrl.toHttpUrlOrNull()
+        if (parsed == null || !parsed.scheme.equals("https", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("Invalid HTTPS sample URL"))
+        }
+        val request = Request.Builder()
+            .url(parsed)
+            .get()
+            .build()
+        return runCatching {
+            executeCancellableBytes(request, parseApiErrors = false)
+        }
+    }
+
+    private suspend fun executeCancellableBytes(
+        request: Request,
+        parseApiErrors: Boolean
+    ): ByteArray = suspendCancellableCoroutine { cont ->
+        val call = okHttpClient.newCall(request)
+        cont.invokeOnCancellation {
+            call.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errorBody = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                        val ex = if (parseApiErrors) {
+                            parseApiException(resp.code, errorBody)
+                        } else {
+                            IOException("Audio fetch failed (HTTP ${resp.code})")
+                        }
+                        if (cont.isActive) {
+                            cont.resumeWithException(ex)
+                        }
+                        return
+                    }
+                    val bytes = runCatching { resp.body?.bytes() }.getOrNull()
+                    if (bytes == null || bytes.isEmpty()) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(AllModelsApiException(502, "Empty audio response from AllModels."))
+                        }
+                        return
+                    }
+                    if (cont.isActive) {
+                        cont.resume(bytes)
+                    }
+                }
+            }
+        })
+    }
+
     internal fun isAuthorizedDestination(url: String): Boolean {
         if (!enforceOfficialHost) return true
         val parsed = url.toHttpUrlOrNull() ?: return false
@@ -374,7 +539,7 @@ class AllModelsClient(
 
         val friendly = when {
             apiCode == "provider_not_allowed" ->
-                "Blocked by your AllModels Guardrail (provider_not_allowed). Allow ZDR providers (hopper/lyber/nodecode) on this key or change routing."
+                "Blocked by your AllModels Guardrail (provider_not_allowed). Allow required providers (e.g. hopper/lyber/nodecode or fish) on this key."
             apiCode == "tenant_disabled" ->
                 "This AllModels account or key is disabled."
             apiCode == "invalid_api_key" || statusCode == 401 ->

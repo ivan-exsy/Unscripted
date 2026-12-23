@@ -18,7 +18,12 @@ data class TtsVoiceOption(
     val displayLabel: String,
     val localeTag: String,
     val isOffline: Boolean,
-    val quality: Int
+    val quality: Int,
+    val isCloud: Boolean = false,
+    val cloudModelId: String? = null,
+    val cloudVoiceId: String? = null,
+    val subtitle: String? = null,
+    val previewUrl: String? = null
 )
 
 class StreamingTtsManager(

@@ -10,7 +10,7 @@ A personal, \$0-infrastructure Android voice chat app built for **AllModels** (`
 - **Clean Mobile UI:**
   - Full scrollable chat history on the main screen with an upper-right **×** button to close the active chat cleanly.
   - Auto-shrinking bottom-left **Menu** button that expands upward to **`+ New`** (largest), **`Threads`** (browse/continue/delete), and **`Settings`**, and auto-shrinks after 4s of inactivity or when talking.
-  - **Settings** includes **Voice (Picker)** (preview & choose female/male voices), **System Prompt** (carries over as default for next chats), live **Model Selector** (`allmodels.io`), **Billing & Credits** (`https://dash.allmodels.io/billing`), encrypted API key storage, speech speed/pitch, and routing defaults.
+  - **Settings** includes **Voice (Picker)** (**`fish/s3-pro`** expressive AI voices like Hannah/Sarah/Laura at ~\$0.32/hr listed first, plus free on-device Android voices), **System Prompt** (carries over as default for next chats), live **Model Selector** (`allmodels.io`), **Billing & Credits** (`https://dash.allmodels.io/billing`), encrypted API key storage, speech speed/pitch, and routing defaults.
 - **Private Local Thread Continuation:** Because AllModels ZDR is stateless and retains zero data server-side, threads and per-thread system settings are stored locally in Room SQLite on your phone and replayed with each turn.
 
 ## Build & Install on Your Android Phone (Free via ADB)

@@ -77,34 +77,54 @@ class VoiceSessionController(
     private var streamJob: Job? = null
     private var autoResumeJob: Job? = null
     private var idleWatchdogJob: Job? = null
+    private var cloudVoiceRefreshJob: Job? = null
     private var lastTurnWasVoice: Boolean = false
     private var consecutiveSilenceRetries: Int = 0
+    private var cloudVoices: List<TtsVoiceOption> = CloudVoiceCatalog.builtInFishS3ProVoices()
 
     private val ttsManager = StreamingTtsManager(
         context = appContext,
         onSpeakingStateChanged = { speaking ->
-            if (speaking) {
-                audioFocus.requestFocus()
-            }
-            _uiState.update { state ->
-                if (speaking && state.phase != VoicePhase.LISTENING) {
-                    state.copy(phase = VoicePhase.SPEAKING)
-                } else {
-                    state
-                }
-            }
+            handleTtsSpeakingStateChanged(speaking)
         },
         onAllSpeechFinished = {
             handleAllSpeechFinished()
         },
         onEngineReady = {
             syncTtsPreferences()
-            refreshVoices()
+            refreshVoices(fetchCloudCatalog = false)
         },
         onTtsError = { message ->
             _uiState.update { it.copy(errorMessage = message) }
         }
     )
+
+    private val cloudTtsPlayer = AllModelsCloudTtsPlayer(
+        context = appContext,
+        apiClient = apiClient,
+        onSpeakingStateChanged = { speaking ->
+            handleTtsSpeakingStateChanged(speaking)
+        },
+        onAllSpeechFinished = {
+            handleAllSpeechFinished()
+        },
+        onTtsError = { message ->
+            _uiState.update { it.copy(errorMessage = message) }
+        }
+    )
+
+    private fun handleTtsSpeakingStateChanged(speaking: Boolean) {
+        if (speaking) {
+            audioFocus.requestFocus()
+        }
+        _uiState.update { state ->
+            if (speaking && state.phase != VoicePhase.LISTENING) {
+                state.copy(phase = VoicePhase.SPEAKING)
+            } else {
+                state
+            }
+        }
+    }
 
     private val speechManager = AndroidSpeechInputManager(
         context = appContext,
@@ -168,6 +188,12 @@ class VoiceSessionController(
             _activeChatId.value = initialId
         }
         syncTtsPreferences()
+        refreshVoices(fetchCloudCatalog = false)
+    }
+
+    private fun stopAllTts() {
+        ttsManager.stop()
+        cloudTtsPlayer.stop()
     }
 
     fun setBackgroundServiceRunning(running: Boolean) {
@@ -221,7 +247,7 @@ class VoiceSessionController(
         autoResumeJob = null
         streamJob?.cancel()
         streamJob = null
-        ttsManager.stop()
+        stopAllTts()
         consecutiveSilenceRetries = 0
         resetIdleWatchdog()
         _uiState.update {
@@ -246,7 +272,7 @@ class VoiceSessionController(
         streamJob = null
         consecutiveSilenceRetries = 0
         speechManager.cancel()
-        ttsManager.stop()
+        stopAllTts()
         audioFocus.abandonFocus()
         if (_uiState.value.backgroundSessionActive) {
             VoiceSessionService.stop(appContext)
@@ -284,34 +310,79 @@ class VoiceSessionController(
 
     private fun syncTtsPreferences() {
         val current = globalSettings.value
-        ttsManager.setVoiceName(current.ttsVoiceName)
+        if (!CloudVoiceCatalog.isCloudVoice(current.ttsVoiceName)) {
+            ttsManager.setVoiceName(current.ttsVoiceName)
+        }
         ttsManager.setPitch(current.ttsPitch)
         ttsManager.setSpeechRate(activeSession.value?.speechRate ?: current.defaultSpeechRate)
     }
 
-    fun refreshVoices() {
+    private fun publishMergedVoices() {
+        val g = globalSettings.value
+        val engineLabel = if (CloudVoiceCatalog.isCloudVoice(g.ttsVoiceName)) {
+            "AllModels Cloud (fish/s3-pro)"
+        } else {
+            ttsManager.getActiveEngineName()
+        }
         _uiState.update {
             it.copy(
-                activeTtsEngine = ttsManager.getActiveEngineName(),
-                availableVoices = ttsManager.getAvailableVoices()
+                activeTtsEngine = engineLabel,
+                availableVoices = cloudVoices + ttsManager.getAvailableVoices()
             )
+        }
+    }
+
+    fun refreshVoices(fetchCloudCatalog: Boolean = true) {
+        publishMergedVoices()
+        if (!fetchCloudCatalog) return
+        cloudVoiceRefreshJob?.cancel()
+        cloudVoiceRefreshJob = scope.launch {
+            apiClient.fetchOfficialVoices(CloudVoiceCatalog.FISH_S3_PRO_MODEL_ID)
+                .onSuccess { entries ->
+                    cloudVoices = CloudVoiceCatalog.fromApiEntries(entries)
+                    publishMergedVoices()
+                }
         }
     }
 
     fun previewVoice(voiceName: String, rate: Float? = null, pitch: Float? = null) {
         val g = globalSettings.value
+        val resolvedRate = rate ?: activeSession.value?.speechRate ?: g.defaultSpeechRate
+        clearError()
+        stopAllTts()
+        if (audioFocus.isMediaVolumeMuted()) {
+            _uiState.update {
+                it.copy(errorMessage = "Media volume is muted (0). Press Volume Up to hear speech.")
+            }
+        }
         audioFocus.requestFocus()
-        ttsManager.previewVoice(
-            voiceName = voiceName,
-            rate = rate ?: activeSession.value?.speechRate ?: g.defaultSpeechRate,
-            pitch = pitch ?: g.ttsPitch
-        )
+        val cloudSpec = CloudVoiceCatalog.parseVoiceKey(voiceName)
+        if (cloudSpec != null) {
+            val sampleUrl = cloudVoices.firstOrNull { it.name == voiceName.trim() }?.previewUrl
+            cloudTtsPlayer.previewVoice(
+                apiKey = g.apiKey,
+                modelId = cloudSpec.modelId,
+                voiceId = cloudSpec.voiceId,
+                speed = resolvedRate,
+                fallbackPreviewUrl = sampleUrl
+            )
+        } else {
+            ttsManager.previewVoice(
+                voiceName = voiceName,
+                rate = resolvedRate,
+                pitch = pitch ?: g.ttsPitch
+            )
+        }
     }
 
     fun selectVoice(voiceName: String) {
-        val updated = globalSettings.value.copy(ttsVoiceName = voiceName.trim())
+        val clean = voiceName.trim()
+        val updated = globalSettings.value.copy(ttsVoiceName = clean)
         settingsStore.updateSettings(updated)
-        ttsManager.setVoiceName(voiceName.trim())
+        if (!CloudVoiceCatalog.isCloudVoice(clean)) {
+            ttsManager.setVoiceName(clean)
+        }
+        publishMergedVoices()
     }
 
     fun loadAvailableModels(forceRefresh: Boolean = false) {
@@ -428,8 +499,11 @@ class VoiceSessionController(
 
     fun saveGlobalSettings(updated: GlobalSettings) {
         settingsStore.updateSettings(updated)
-        ttsManager.setVoiceName(updated.ttsVoiceName)
+        if (!CloudVoiceCatalog.isCloudVoice(updated.ttsVoiceName)) {
+            ttsManager.setVoiceName(updated.ttsVoiceName)
+        }
         ttsManager.setPitch(updated.ttsPitch)
+        publishMergedVoices()
         _uiState.update { it.copy(errorMessage = null) }
     }
 
@@ -507,22 +581,44 @@ class VoiceSessionController(
         val rate = activeSession.value?.speechRate ?: g.defaultSpeechRate
         lastTurnWasVoice = false
         clearError()
+        stopAllTts()
         if (audioFocus.isMediaVolumeMuted()) {
             _uiState.update {
                 it.copy(errorMessage = "Media volume is muted (0). Press Volume Up to hear speech.")
             }
         }
         audioFocus.requestFocus()
-        ttsManager.setVoiceName(g.ttsVoiceName)
-        ttsManager.setPitch(g.ttsPitch)
-        ttsManager.setSpeechRate(rate)
-        ttsManager.beginResponseStream()
 
+        val cloudSpec = CloudVoiceCatalog.parseVoiceKey(g.ttsVoiceName)
         val chunker = SentenceChunker()
         val chunks = chunker.append(text)
-        chunks.forEach { ttsManager.enqueueChunk(it) }
-        chunker.flush()?.let { ttsManager.enqueueChunk(it) }
-        ttsManager.markResponseStreamComplete()
+        val remainder = chunker.flush()
+
+        if (cloudSpec != null) {
+            if (g.apiKey.isBlank()) {
+                _uiState.update {
+                    it.copy(errorMessage = "Connect your AllModels API key first to use ${cloudSpec.modelId}.")
+                }
+                return
+            }
+            cloudTtsPlayer.beginResponseStream(
+                apiKey = g.apiKey,
+                modelId = cloudSpec.modelId,
+                voiceId = cloudSpec.voiceId,
+                speed = rate
+            )
+            chunks.forEach { cloudTtsPlayer.enqueueChunk(it) }
+            remainder?.let { cloudTtsPlayer.enqueueChunk(it) }
+            cloudTtsPlayer.markResponseStreamComplete()
+        } else {
+            ttsManager.setVoiceName(g.ttsVoiceName)
+            ttsManager.setPitch(g.ttsPitch)
+            ttsManager.setSpeechRate(rate)
+            ttsManager.beginResponseStream()
+            chunks.forEach { ttsManager.enqueueChunk(it) }
+            remainder?.let { ttsManager.enqueueChunk(it) }
+            ttsManager.markResponseStreamComplete()
+        }
     }
 
     fun reportDiagnosticError(message: String) {
@@ -541,7 +637,7 @@ class VoiceSessionController(
 
     private fun startListeningNow() {
         autoResumeJob?.cancel()
-        ttsManager.stop()
+        stopAllTts()
         audioFocus.requestFocus()
         val settings = globalSettings.value
         speechManager.startListening(
@@ -585,17 +681,28 @@ class VoiceSessionController(
             var firstTokenMs: Long? = null
             var servedByProvider: String? = null
 
-            ttsManager.setVoiceName(g.ttsVoiceName)
-            ttsManager.setPitch(g.ttsPitch)
-            ttsManager.setSpeechRate(session.speechRate)
-            ttsManager.beginResponseStream()
+            stopAllTts()
+            val cloudSpec = CloudVoiceCatalog.parseVoiceKey(g.ttsVoiceName)
+            if (cloudSpec != null) {
+                cloudTtsPlayer.beginResponseStream(
+                    apiKey = apiKey,
+                    modelId = cloudSpec.modelId,
+                    voiceId = cloudSpec.voiceId,
+                    speed = session.speechRate
+                )
+            } else {
+                ttsManager.setVoiceName(g.ttsVoiceName)
+                ttsManager.setPitch(g.ttsPitch)
+                ttsManager.setSpeechRate(session.speechRate)
+                ttsManager.beginResponseStream()
+            }
 
             apiClient.streamChatCompletion(
                 apiKey = apiKey,
                 config = session.toRequestConfig(),
                 history = historyMessages
             ).catch { err ->
-                ttsManager.stop()
+                stopAllTts()
                 audioFocus.abandonFocus()
                 endTalkSession(notice = err.message ?: "Streaming error")
             }.collect { event ->
@@ -615,7 +722,11 @@ class VoiceSessionController(
                             )
                         }
                         chunker.append(event.text).forEach { sentence ->
-                            ttsManager.enqueueChunk(sentence)
+                            if (cloudSpec != null) {
+                                cloudTtsPlayer.enqueueChunk(sentence)
+                            } else {
+                                ttsManager.enqueueChunk(sentence)
+                            }
                         }
                     }
 
@@ -624,7 +735,11 @@ class VoiceSessionController(
                             servedByProvider = event.provider
                         }
                         chunker.flush()?.let { remainder ->
-                            ttsManager.enqueueChunk(remainder)
+                            if (cloudSpec != null) {
+                                cloudTtsPlayer.enqueueChunk(remainder)
+                            } else {
+                                ttsManager.enqueueChunk(remainder)
+                            }
                         }
                         val finalText = fullReply.toString().trim()
                         if (finalText.isNotEmpty()) {
@@ -641,7 +756,11 @@ class VoiceSessionController(
                                 streamingProvider = null
                             )
                         }
-                        ttsManager.markResponseStreamComplete()
+                        if (cloudSpec != null) {
+                            cloudTtsPlayer.markResponseStreamComplete()
+                        } else {
+                            ttsManager.markResponseStreamComplete()
+                        }
                     }
                 }
             }

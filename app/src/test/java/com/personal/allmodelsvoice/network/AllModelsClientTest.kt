@@ -205,4 +205,83 @@ class AllModelsClientTest {
         assertEquals(0.116, models[0].inputPerMillionUsd!!, 0.001)
         assertEquals("z-ai/glm-5.3-abliterated", models[1].id)
     }
+
+    @Test
+    fun synthesizeSpeechPostsFishS3ProPayloadWithoutInstructions() = runTest {
+        val fakeMp3 = byteArrayOf(0x49, 0x44, 0x33, 0x03, 0x00, 0x00)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "audio/mpeg")
+                .setBody(okio.Buffer().write(fakeMp3))
+        )
+
+        val result = client.synthesizeSpeech(
+            apiKey = "am_live_voice_key",
+            modelId = com.personal.allmodelsvoice.voice.CloudVoiceCatalog.FISH_S3_PRO_MODEL_ID,
+            voiceId = com.personal.allmodelsvoice.voice.CloudVoiceCatalog.DEFAULT_FISH_VOICE_ID,
+            text = "Hello! That sounds awesome.",
+            speed = 1.1f
+        )
+
+        assertTrue(result.isSuccess)
+        assertTrue(fakeMp3.contentEquals(result.getOrThrow()))
+
+        val recorded = server.takeRequest()
+        assertEquals("/oai/audio/speech", recorded.path)
+        assertEquals("Bearer am_live_voice_key", recorded.getHeader("Authorization"))
+        val body = recorded.body.readUtf8()
+        assertTrue(body.contains("\"model\":\"fish/s3-pro\""))
+        assertTrue(body.contains("\"voice\":\"${com.personal.allmodelsvoice.voice.CloudVoiceCatalog.DEFAULT_FISH_VOICE_ID}\""))
+        assertTrue(body.contains("\"response_format\":\"mp3\""))
+        assertFalse(body.contains("\"instructions\""))
+    }
+
+    @Test
+    fun fetchOfficialVoicesParsesFishS3ProAndOrdersHannahFirst() = runTest {
+        val voicesJson = """
+            {
+              "voices": [
+                {
+                  "model": {"id": "fish/s3-pro", "name": "fish/s3-pro"},
+                  "voice": {
+                    "id": "bf322df2096a46f18c579d0baa36f41d",
+                    "name": "Adrian",
+                    "description": "A steady narrator.",
+                    "preview_url": "https://platform.r2.fish.audio/task/adrian.mp3",
+                    "labels": [{"value": {"id": "male", "name": "Male"}}]
+                  }
+                },
+                {
+                  "model": {"id": "fish/s3-pro", "name": "fish/s3-pro"},
+                  "voice": {
+                    "id": "9a9cf47702da476aa4629e2506d4a857",
+                    "name": "Hannah",
+                    "description": "A conversation specialist.",
+                    "preview_url": "https://platform.r2.fish.audio/task/hannah.mp3",
+                    "labels": [{"value": {"id": "female", "name": "Female"}}, {"value": {"id": "clear", "name": "Clear"}}]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        server.enqueue(MockResponse().setResponseCode(200).setBody(voicesJson))
+
+        val result = client.fetchOfficialVoices(com.personal.allmodelsvoice.voice.CloudVoiceCatalog.FISH_S3_PRO_MODEL_ID)
+        assertTrue(result.isSuccess)
+
+        val recorded = server.takeRequest()
+        assertTrue(recorded.path!!.startsWith("/v1/voices?"))
+        assertTrue(recorded.path!!.contains("model=fish%2Fs3-pro"))
+
+        val mapped = com.personal.allmodelsvoice.voice.CloudVoiceCatalog.fromApiEntries(result.getOrThrow())
+        assertEquals(2, mapped.size)
+        assertTrue(mapped[0].isCloud)
+        assertEquals("Fish S3-Pro • Hannah (Female)", mapped[0].displayLabel)
+
+        val parsed = com.personal.allmodelsvoice.voice.CloudVoiceCatalog.parseVoiceKey(mapped[0].name)
+        assertEquals("fish/s3-pro", parsed?.modelId)
+        assertEquals("9a9cf47702da476aa4629e2506d4a857", parsed?.voiceId)
+    }
 }

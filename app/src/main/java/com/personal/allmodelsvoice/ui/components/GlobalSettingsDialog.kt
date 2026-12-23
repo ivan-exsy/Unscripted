@@ -53,6 +53,8 @@ import com.personal.allmodelsvoice.network.AllModelsDefaults
 import com.personal.allmodelsvoice.network.CreditsData
 import com.personal.allmodelsvoice.network.ReasoningEffort
 import com.personal.allmodelsvoice.network.RoutingPreset
+import com.personal.allmodelsvoice.voice.CloudVoiceCatalog
+import com.personal.allmodelsvoice.voice.TtsVoiceOption
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -62,6 +64,7 @@ fun GlobalSettingsDialog(
     activeChatModelId: String,
     activeChatSystemPrompt: String,
     activeTtsEngine: String,
+    availableVoices: List<TtsVoiceOption>,
     credits: CreditsData?,
     isCheckingCredits: Boolean,
     creditsError: String?,
@@ -103,7 +106,11 @@ fun GlobalSettingsDialog(
                 SettingsActionCard(
                     icon = Icons.Default.RecordVoiceOver,
                     title = "Voice (Picker)",
-                    subtitle = settings.ttsVoiceName.ifBlank { "System default ($activeTtsEngine) • Female / Male" },
+                    subtitle = CloudVoiceCatalog.formatSettingsSubtitle(
+                        voiceKey = settings.ttsVoiceName,
+                        availableVoices = availableVoices,
+                        activeEngine = activeTtsEngine
+                    ),
                     trailingIcon = Icons.Default.ChevronRight,
                     onClick = onOpenVoicePicker
                 )
@@ -174,7 +181,7 @@ fun GlobalSettingsDialog(
 
                 // 2. Speech & Background Hands-Free
                 Text(
-                    text = "Voice & Background Hands-Free (\$0 On-Device)",
+                    text = "Voice & Background Hands-Free",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )

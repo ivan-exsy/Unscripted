@@ -175,6 +175,54 @@ data class ModelPricing(
     val completion: String? = null
 )
 
+@Serializable
+data class SpeechSynthesisRequest(
+    val model: String,
+    val voice: String,
+    val input: String,
+    @SerialName("response_format")
+    val responseFormat: String = "mp3",
+    val speed: Double? = null
+)
+
+@Serializable
+data class AllModelsVoicesResponse(
+    val voices: List<AllModelsVoiceEntry> = emptyList()
+)
+
+@Serializable
+data class AllModelsVoiceEntry(
+    val model: AllModelsVoiceModelRef? = null,
+    val voice: AllModelsVoiceDetail? = null
+)
+
+@Serializable
+data class AllModelsVoiceModelRef(
+    val id: String = "",
+    val name: String? = null
+)
+
+@Serializable
+data class AllModelsVoiceDetail(
+    val id: String = "",
+    val name: String = "",
+    val description: String? = null,
+    @SerialName("preview_url")
+    val previewUrl: String? = null,
+    val labels: List<AllModelsVoiceLabel> = emptyList()
+)
+
+@Serializable
+data class AllModelsVoiceLabel(
+    val value: AllModelsVoiceLabelValue? = null
+)
+
+@Serializable
+data class AllModelsVoiceLabelValue(
+    val id: String = "",
+    val name: String = ""
+)
+
 sealed class StreamEvent {
     data class Token(val text: String, val provider: String? = null) : StreamEvent()
     data class Completed(val provider: String? = null, val finishReason: String? = null) : StreamEvent()

@@ -440,6 +440,7 @@ fun VoiceChatScreen(
             activeChatModelId = activeSession?.model ?: globalSettings.defaultModel,
             activeChatSystemPrompt = activeSession?.systemPrompt ?: globalSettings.defaultSystemPrompt,
             activeTtsEngine = uiState.activeTtsEngine,
+            availableVoices = uiState.availableVoices,
             credits = uiState.credits,
             isCheckingCredits = uiState.isCheckingCredits,
             creditsError = uiState.creditsError,
